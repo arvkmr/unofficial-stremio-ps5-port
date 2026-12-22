@@ -25,6 +25,16 @@ constexpr float kEpisodePitch = 128.0f;
 constexpr float kStreamH = 124.0f;
 constexpr float kStreamPitch = 136.0f;
 constexpr float kListViewH = 770.0f;
+// The addon tabs, between the streams' heading and their list.
+constexpr Rect kTabBar{kPanel.x + 28.0f, 164.0f, kPanel.w - 56.0f, 68.0f};
+constexpr float kTabEdge = 76.0f; // the L1 and R1 at its ends
+constexpr float kTabGap = 8.0f;
+constexpr float kTabsListTop = 252.0f;
+
+std::string tab_count(const StreamTab &t)
+{
+    return t.loading && t.count == 0 ? "\xE2\x80\xA6" : std::to_string(t.count);
+}
 
 Color resolution_colour(const std::string &r)
 {
@@ -46,10 +56,27 @@ Rect Detail::episode_rect(int index, bool final_position) const
             kEpisodeH};
 }
 
+float Detail::stream_top() const
+{
+    return content_ && !content_->stream_tabs.empty() ? kTabsListTop : kListTop;
+}
+
+float Detail::stream_view_h() const
+{
+    return kListViewH - (stream_top() - kListTop);
+}
+
+float Detail::tab_width(int index) const
+{
+    const StreamTab &t = content_->stream_tabs[static_cast<std::size_t>(index)];
+    return 44.0f + env_.fonts.semibold.measure(env_.fonts.semibold.font->fit(t.name, 23.0f, 260.0f), 23.0f) + 10.0f +
+           env_.fonts.regular.measure(tab_count(t), 21.0f);
+}
+
 Rect Detail::stream_rect(int index, bool final_position) const
 {
     const float scroll = final_position ? stream_scroll_.position.target : stream_scroll_.offset();
-    return {kPanel.x + 28.0f, kListTop + static_cast<float>(index) * kStreamPitch - scroll, kPanel.w - 56.0f,
+    return {kPanel.x + 28.0f, stream_top() + static_cast<float>(index) * kStreamPitch - scroll, kPanel.w - 56.0f,
             kStreamH};
 }
 
@@ -58,6 +85,9 @@ void Detail::set_content(const DetailContent *content)
     content_ = content;
     episode_ = 0;
     stream_ = 0;
+    stream_id_ = -1;
+    tab_ = content ? content->stream_tab : 0;
+    tab_scroll_.position.snap(0.0f);
     streams_wanted_ = false;
     hint_serial_ = content ? content->hint_serial : 0;
     streams_serial_ = content ? content->streams_serial : 0;
@@ -91,6 +121,33 @@ void Detail::refresh()
         episode_scroll_.position.snap(0.0f);
     }
     episode_ = std::min(episode_, std::max(0, episodes - 1));
+    if (content_->stream_tab != tab_)
+    {
+        tab_ = content_->stream_tab;
+        stream_ = 0;
+        stream_id_ = -1;
+        stream_scroll_.position.snap(0.0f);
+        ring_.snap(mode_ == Mode::episodes ? episode_rect(episode_, true) : stream_rect(0, true));
+    }
+    // More streams came in and were sorted among the others: the cursor stays on its stream (at the top it stays at
+    // the top, on the best one so far), and the list does not jump under it.
+    else if (stream_ > 0 && stream_id_ >= 0)
+    {
+        for (int i = 0; i < streams; ++i)
+            if (content_->streams[static_cast<std::size_t>(i)].id == stream_id_)
+            {
+                if (i != stream_)
+                {
+                    const float moved = static_cast<float>(i - stream_) * kStreamPitch;
+                    const float target = std::max(0.0f, stream_scroll_.position.target + moved);
+                    stream_scroll_.position.snap(target);
+                    stream_ = i;
+                    if (mode_ == Mode::streams)
+                        ring_.snap(stream_rect(stream_, true));
+                }
+                break;
+            }
+    }
     stream_ = std::min(stream_, std::max(0, streams - 1));
     // The streams of an episode were asked for from outside (Continue Watching): show them.
     if (content_->streams_serial != streams_serial_)
@@ -135,6 +192,7 @@ void Detail::update(const hui::InputFrame &input, float dt)
             stream_ = std::max(0, stream_ - 1);
         else if (input.nav == Direction::down)
             stream_ = std::min(std::max(0, count - 1), stream_ + 1);
+        stream_id_ = stream_ < count ? content_->streams[static_cast<std::size_t>(stream_)].id : -1;
         if (input.is_pressed(Action::back) && content_->series)
         {
             set_mode(Mode::episodes);
@@ -144,7 +202,25 @@ void Detail::update(const hui::InputFrame &input, float dt)
     const float e = static_cast<float>(episode_) * kEpisodePitch;
     episode_scroll_.reveal(e, e + kEpisodeH, kListViewH, 12.0f);
     const float s = static_cast<float>(stream_) * kStreamPitch;
-    stream_scroll_.reveal(s, s + kStreamH, kListViewH, 12.0f);
+    stream_scroll_.reveal(s, s + kStreamH, stream_view_h(), 12.0f);
+    if (!content_->stream_tabs.empty())
+    {
+        const int tabs = static_cast<int>(content_->stream_tabs.size());
+        float x = 0.0f, start = 0.0f, end = 0.0f;
+        for (int i = 0; i < tabs; ++i)
+        {
+            const float w = tab_width(i);
+            if (i == std::clamp(content_->stream_tab, 0, tabs - 1))
+            {
+                start = x;
+                end = x + w;
+            }
+            x += w + kTabGap;
+        }
+        // With room to spare, so that the tabs on both sides show.
+        tab_scroll_.reveal(start, end, kTabBar.w - 2.0f * kTabEdge, 110.0f, x - kTabGap);
+        tab_scroll_.update(dt, 20.0f);
+    }
     episode_scroll_.update(dt, 18.0f);
     stream_scroll_.update(dt, 18.0f);
     ring_.target(mode_ == Mode::episodes ? episode_rect(episode_, true) : stream_rect(stream_, true));
@@ -272,25 +348,60 @@ void Detail::draw_episodes(hui::gfx::DrawList &list) const
                            kPanel.w - 88.0f, 38.0f, theme::ink_3, 5);
 }
 
+void Detail::draw_tabs(hui::gfx::DrawList &list) const
+{
+    list.rounded_rect(kTabBar, 24.0f, theme::surface);
+    hui::ui::draw_button(list, env_.fonts, hui::ui::GlyphStyle::dark(), hui::ui::Button::l1, kTabBar.x + 18.0f,
+                         kTabBar.cy(), 38.0f);
+    hui::ui::draw_button(list, env_.fonts, hui::ui::GlyphStyle::dark(), hui::ui::Button::r1,
+                         kTabBar.x + kTabBar.w - 60.0f, kTabBar.cy(), 38.0f);
+    const Rect view{kTabBar.x + kTabEdge, kTabBar.y, kTabBar.w - 2.0f * kTabEdge, kTabBar.h};
+    list.push_clip(view);
+    float x = view.x - tab_scroll_.offset();
+    for (int i = 0; i < static_cast<int>(content_->stream_tabs.size()); ++i)
+    {
+        const StreamTab &t = content_->stream_tabs[static_cast<std::size_t>(i)];
+        const float w = tab_width(i);
+        if (x < view.x + view.w && x + w > view.x)
+        {
+            const bool open = i == content_->stream_tab;
+            if (open)
+                list.rounded_rect({x, view.y + 9.0f, w, view.h - 18.0f}, 18.0f, theme::accent);
+            // An addon that answered with nothing is dimmed.
+            const Color ink = open ? theme::ink : t.count > 0 || t.loading ? theme::ink_2 : theme::ink_3.with_alpha(0.55f);
+            const float nw = text(list, env_.fonts.semibold, env_.fonts.semibold.font->fit(t.name, 23.0f, 260.0f),
+                                  x + 22.0f, view.cy() + 8.0f, 23.0f, ink);
+            text(list, env_.fonts.regular, tab_count(t), x + 22.0f + nw + 10.0f, view.cy() + 8.0f, 21.0f,
+                 open ? theme::ink : theme::ink_3);
+        }
+        x += w + kTabGap;
+    }
+    list.pop_clip();
+}
+
 void Detail::draw_streams(hui::gfx::DrawList &list) const
 {
+    const bool tabs = !content_->stream_tabs.empty();
+    const float base = tabs ? 138.0f : 160.0f; // the heading's line
     // The heading, with the way back when this follows an episode.
     const float hx = kPanel.x + 40.0f;
     float tx = hx;
     if (content_->series)
     {
-        draw_chevron(list, hx + 8.0f, 150.0f, 20.0f, 2, theme::ink_2);
+        draw_chevron(list, hx + 8.0f, base - 10.0f, 20.0f, 2, theme::ink_2);
         tx = hx + 38.0f;
     }
     char count[48];
     std::snprintf(count, sizeof(count), "%zu streams", content_->streams.size());
     const float cw = env_.fonts.regular.measure(count, 24.0f);
-    text(list, env_.fonts.regular, count, kPanel.x + kPanel.w - 40.0f, 158.0f, 24.0f, theme::ink_3, Align::right);
+    text(list, env_.fonts.regular, count, kPanel.x + kPanel.w - 40.0f, base - 2.0f, 24.0f, theme::ink_3, Align::right);
     const std::string heading = content_->stream_heading.empty() ? "Streams" : content_->stream_heading;
-    text(list, env_.fonts.semibold, env_.fonts.semibold.font->fit(heading, 32.0f, kPanel.w - 120.0f - cw), tx, 160.0f,
+    text(list, env_.fonts.semibold, env_.fonts.semibold.font->fit(heading, 32.0f, kPanel.w - 120.0f - cw), tx, base,
          32.0f, theme::ink);
+    if (tabs)
+        draw_tabs(list);
 
-    list.push_clip({kPanel.x, kListTop - 8.0f, kPanel.w, kListViewH + 16.0f});
+    list.push_clip({kPanel.x, stream_top() - 8.0f, kPanel.w, stream_view_h() + 16.0f});
     const Rect ring = ring_.value();
     if (!content_->streams.empty())
         list.glow(ring, 22.0f, 24.0f, theme::accent.with_alpha(0.30f));
@@ -329,7 +440,7 @@ void Detail::draw_streams(hui::gfx::DrawList &list) const
         list.bordered_rect(ring, 22.0f, Color::rgb(0xffffff, 0.0f), 4.0f, Color::rgb(0xffffff));
     list.pop_clip();
     if (content_->streams.empty())
-        hui::ui::paragraph(list, env_.fonts.regular, content_->streams_status, kPanel.x + 44.0f, kListTop + 56.0f, 26.0f,
+        hui::ui::paragraph(list, env_.fonts.regular, content_->streams_status, kPanel.x + 44.0f, stream_top() + 56.0f, 26.0f,
                            kPanel.w - 88.0f, 38.0f, theme::ink_3, 5);
 }
 
@@ -352,8 +463,10 @@ void Detail::draw_hints_row(hui::gfx::DrawList &list) const
     {
         const hui::ui::Hint hints[] = {{hui::ui::Button::cross, "Play"},
                                        {hui::ui::Button::square, "Play with server"},
-                                       {hui::ui::Button::circle, "Back"}};
-        hui::ui::draw_hints(list, env_.fonts, hui::ui::GlyphStyle::dark(), hints, 3, theme::kRight, true, layout);
+                                       {hui::ui::Button::circle, "Back"},
+                                       {hui::ui::Button::l1, "Addon", hui::ui::Button::r1}};
+        hui::ui::draw_hints(list, env_.fonts, hui::ui::GlyphStyle::dark(), hints, content_ && !content_->stream_tabs.empty() ? 4 : 3,
+                            theme::kRight, true, layout);
     }
 }
 

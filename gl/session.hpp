@@ -178,6 +178,7 @@ class Session
     void close_detail();
     void detail_pick_episode(int index);
     void detail_change_season(int delta);
+    void detail_change_tab(int delta); // the streams of one addon, or of all
     void detail_toggle_watched(int index);
     void detail_play(int index, bool with_server);
     void cancel_autoplay()
@@ -277,6 +278,7 @@ class Session
 
   private:
     template <typename T> void bg(std::function<T()> work, std::function<void(T &)> done);
+    template <typename T> void bg_now(std::function<T()> work, std::function<void(T &)> done); // tasks.h, g_tasks_now
 
     struct UpdateJob;
     struct UpdateOffer;
@@ -495,6 +497,15 @@ class Session
     std::string d_stream_heading_;
     std::vector<::Stream> d_streams_; // in the order the screen shows them
     std::vector<::Stream> d_found_;   // as the addons sent them
+    std::vector<int> d_found_from_;   // which of d_sources_ each came from
+    struct StreamSource
+    {
+        std::string name, error;
+        bool answered = false;
+        int count = 0;
+    };
+    std::vector<StreamSource> d_sources_; // the addons asked, in the account's order
+    int d_tab_ = 0;                       // 0 all, else 1 + an index into d_sources_
     int d_gen_ = 0, d_pending_ = 0, d_answered_ = 0, d_meta_gen_ = 0;
     bool d_open_ = false;
 
@@ -546,6 +557,11 @@ class Session
 template <typename T> void Session::bg(std::function<T()> work, std::function<void(T &)> done)
 {
     g_tasks.run<T>(std::move(work), std::move(done));
+}
+
+template <typename T> void Session::bg_now(std::function<T()> work, std::function<void(T &)> done)
+{
+    g_tasks_now.run<T>(std::move(work), std::move(done));
 }
 
 } // namespace sx

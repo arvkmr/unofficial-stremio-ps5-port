@@ -50,3 +50,6 @@ private:
 };
 
 extern Tasks g_tasks;
+// For what somebody is waiting for on the screen (a title's details and streams, playing): these never queue behind
+// the Board's catalogs, where one addon that does not answer holds a worker for 20 s at a time.
+extern Tasks g_tasks_now;

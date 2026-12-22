@@ -40,7 +40,7 @@ public:
 	bool open(const std::string& nzb, const Request& request, const std::atomic<bool>* cancel, std::string* error);
 
 	const std::string& name() const { return name_; }
-	int64_t size() const { return size_; }
+	int64_t size() const { return locked_ ? plain_size_ : size_; }
 
 	// Up to n bytes at pos: how many, 0 at the end, -1 when it failed (see failure()) or *abort was set.
 	int read(int64_t pos, uint8_t* buf, int n, const std::atomic<bool>* abort);
@@ -106,6 +106,7 @@ private:
 	void want(const std::vector<Key>& keys);
 	bool raw_read(int file, int64_t off, void* buf, size_t n);
 	void follow(int64_t pos);
+	int read_stored(int64_t pos, uint8_t* buf, int n, const std::atomic<bool>* abort);  // as it is on Usenet
 	const Extent* extent_at(int64_t pos) const;
 
 	// Finding the video
@@ -115,8 +116,11 @@ private:
 	bool map_rar(const Set& set, const Request& rq, std::string* error);
 	bool lay_out(const std::vector<int>& vols, const Entry& e, std::vector<Extent>* out, int* end_volume, int64_t* end_off, std::string* error);
 	const RarBlock* volume_head(const std::vector<int>& vols, int v);
+	bool unlock(const std::vector<Extent>& map, const RarBlock& b, bool video, RarKey* key);
+	std::string no_password() const;
 	bool check_health(std::string* error);
 	bool give_up(std::string* error, const std::string& why);
+	std::string gone();  // why the articles asked for did not come
 
 	mutable std::mutex m_;
 	std::condition_variable cv_;
@@ -138,12 +142,20 @@ private:
 	int64_t cached_ = 0;
 	std::set<Key> holes_;
 	std::string failure_;
+	int refused_ = 0, unreadable_ = 0, arrived_ = 0;  // articles: not there, not yEnc or damaged, good
 
 	std::map<int, RarBlock> heads_;  // volume -> its first file header
 	int rar_ = 0;
+	RarKeys keys_;
+	std::map<int, RarHeaders> headers_;  // file -> whether its headers are locked
 
 	std::vector<Extent> extents_;
-	int64_t size_ = 0;
+	int64_t size_ = 0;  // with the padding, when locked
+	bool locked_ = false;
+	RarKey key_;
+	int64_t plain_size_ = 0;
+	int64_t tail_at_ = -1;  // the 16 stored bytes before the reader, which the next ones are decrypted with
+	uint8_t tail_[16] = {0};
 	std::string name_;
 	int64_t speed_bytes_ = 0;
 	double speed_at_ = 0;

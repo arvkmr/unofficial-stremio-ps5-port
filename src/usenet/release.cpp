@@ -286,6 +286,7 @@ void Release::worker(int server, bool first) {
 				checks_[index].absent |= bits;
 				checks_[index].state = settled(checks_[index].absent) ? 3 : 0;
 			} else {
+				if (++refused_ <= 4) dlog("usenet: server %d has not got article %d of file %d: %s", server + 1, key.second + 1, key.first, no_id ? "(the NZB does not list it)" : conn.answer().c_str());
 				Article& a = articles_[key];
 				a.absent |= bits;
 				a.state = settled(a.absent) ? Article::Missing : Article::Empty;
@@ -317,6 +318,12 @@ void Release::arrived(const Key& key, const std::string& raw, int server) {  // 
 	Article& a = articles_[key];
 	if (!yenc || !part->intact) {
 		a.bad++;
+		if (++unreadable_ <= 4) {
+			std::string start;
+			for (size_t i = 0; i < std::min<size_t>(raw.size(), 60); i++) start += raw[i] >= 32 && raw[i] < 127 ? raw[i] : '.';
+			dlog("usenet: article %d of file %d from server %d is %s: %zu bytes, %zu decoded, begins \"%s\"", key.second + 1, key.first, server + 1,
+			     yenc ? "damaged" : "not yEnc", raw.size(), part->data.size(), start.c_str());
+		}
 		if (a.bad < kBadTries) {
 			a.state = Article::Empty;
 			return;
@@ -332,6 +339,7 @@ void Release::arrived(const Key& key, const std::string& raw, int server) {  // 
 	File& f = files_[size_t(key.first)];
 	if (part->file_size > 0) f.size = part->file_size;
 	if (f.name.empty()) f.name = part->name;
+	arrived_++;
 	if (part->intact) {
 		if (key.second > 0 && part->begin > 0 && part->begin % key.second == 0) f.part = part->begin / key.second;
 		else if (key.second == 0) f.part = int64_t(part->data.size());
@@ -481,7 +489,43 @@ void Release::follow(int64_t pos) {  // m_ held
 	cv_.notify_all();
 }
 
+// A locked video: AES in CBC mode, each 16 bytes needing the 16 stored before them.
 int Release::read(int64_t pos, uint8_t* buf, int n, const std::atomic<bool>* abort) {
+	if (!locked_) return read_stored(pos, buf, n, abort);
+	if (pos >= plain_size_ || n <= 0) return 0;
+	const int64_t first = pos & ~15ll;
+	const size_t skip = size_t(pos - first);
+	const size_t want = size_t(std::min<int64_t>((int64_t(skip) + std::min<int64_t>(n, plain_size_ - pos) + 15) & ~15ll, 256 << 10));
+	uint8_t iv[16];
+	const auto all = [&](int64_t at, uint8_t* out, size_t len) {
+		for (size_t got = 0; got < len;) {
+			const int k = read_stored(at + int64_t(got), out + got, int(len - got), abort);
+			if (k <= 0) return false;
+			got += size_t(k);
+		}
+		return true;
+	};
+	if (first == 0) memcpy(iv, key_.iv, 16);
+	else if (tail_at_ == first) memcpy(iv, tail_, 16);
+	else if (!all(first - 16, iv, 16)) return -1;
+	std::vector<uint8_t> t(want);
+	const int k = read_stored(first, t.data(), int(want), abort);  // up to the end of an article
+	if (k <= 0) return -1;
+	size_t got = size_t(k);
+	if (got % 16) {
+		const size_t more = 16 - got % 16;
+		if (!all(first + int64_t(got), t.data() + got, more)) return -1;
+		got += more;
+	}
+	memcpy(tail_, t.data() + got - 16, 16);
+	tail_at_ = first + int64_t(got);
+	if (!rar_decrypt(key_, iv, t.data(), got)) return -1;
+	const int out = int(std::min<int64_t>(std::min<int64_t>(int64_t(got - skip), n), plain_size_ - pos));
+	memcpy(buf, t.data() + skip, size_t(out));
+	return out;
+}
+
+int Release::read_stored(int64_t pos, uint8_t* buf, int n, const std::atomic<bool>* abort) {
 	std::unique_lock<std::mutex> lock(m_);
 	if (pos >= size_ || n <= 0) return 0;
 	for (int turn = 0; turn < 4; turn++) {
@@ -539,6 +583,12 @@ bool Release::give_up(std::string* error, const std::string& why) {
 	return false;
 }
 
+std::string Release::gone() {
+	std::lock_guard<std::mutex> lock(m_);
+	if (unreadable_ > 0 && refused_ == 0) return "this release's articles arrive in a form that can't be read; try another";
+	return "this release is no longer on Usenet (your provider does not have it); try another";
+}
+
 bool Release::open(const std::string& xml, const Request& rq, const std::atomic<bool>* cancel, std::string* error) {
 	const double t0 = now_seconds();
 	Nzb nzb;
@@ -546,10 +596,8 @@ bool Release::open(const std::string& xml, const Request& rq, const std::atomic<
 		*error = "the indexer did not send a valid NZB";
 		return false;
 	}
-	if (nzb.has_password) {
-		*error = "this release is locked with a password";
-		return false;
-	}
+	if (!nzb.passwords.empty()) dlog("usenet: the NZB comes with %zu password(s)", nzb.passwords.size());
+	keys_.set(nzb.passwords);
 	if (rq.servers.empty()) {
 		*error = "the addon gave no Usenet server";
 		return false;
@@ -573,7 +621,7 @@ bool Release::open(const std::string& xml, const Request& rq, const std::atomic<
 	if (ok) {
 		uint8_t magic[8] = {0};
 		const int first = set.parts.begin()->second;
-		if (!raw_read(first, 0, magic, sizeof(magic))) ok = give_up(error, "this release is no longer on Usenet");
+		if (!raw_read(first, 0, magic, sizeof(magic))) ok = give_up(error, gone());
 		else if ((rar_ = rar_version(magic))) ok = map_rar(set, rq, error);
 		else if (!memcmp(magic, "7z\xBC\xAF\x27\x1C", 6) || !memcmp(magic, "PK\x03\x04", 4))
 			ok = give_up(error, "this release is packed as 7z or ZIP, which can't be streamed");
@@ -584,7 +632,7 @@ bool Release::open(const std::string& xml, const Request& rq, const std::atomic<
 	{
 		std::lock_guard<std::mutex> lock(m_);
 		cancel_ = nullptr;
-		if (ok) dlog("usenet: playing %s (%lld MB in %zu pieces of files), found in %.1f s", name_.c_str(), (long long)(size_ >> 20), extents_.size(), now_seconds() - t0);
+		if (ok) dlog("usenet: playing %s (%lld MB in %zu pieces of files), found in %.1f s", name_.c_str(), (long long)(size() >> 20), extents_.size(), now_seconds() - t0);
 	}
 	if (!ok) stop();
 	return ok;
@@ -700,7 +748,14 @@ bool Release::identify(std::vector<Set>* sets, std::string* error) {
 					memcpy(buf, d->data() + off, n);
 					return true;
 				};
-				if (rar_block(5, mem, 8, &b) && b.type == RarBlock::Type::Main) v = b.volume;
+				RarHeaders h;
+				int64_t off = 8;
+				for (int t = 0; t < 2 && rar_block(5, mem, off, &b, &h, &keys_); t++) {
+					if (b.type == RarBlock::Type::Encrypted) return give_up(error, no_password());
+					if (b.type == RarBlock::Type::Main) v = b.volume;
+					if (v >= 0) break;
+					off = b.next;
+				}
 			}
 			if (v < 0) numbered = false;
 			rars.push_back({ids[i], v});
@@ -711,7 +766,17 @@ bool Release::identify(std::vector<Set>* sets, std::string* error) {
 			s.bytes = bytes;
 			s.parts[0] = ids[i];
 			sets->push_back(s);
+		} else {
+			char hex[40];
+			for (int h = 0; h < 8; h++) snprintf(hex + 3 * h, 4, "%02x ", (*d)[size_t(h)]);
+			dlog("usenet: a file of %lld MB that is no video or archive, starts with %s", (long long)(bytes >> 20), hex);
 		}
+	}
+	{
+		std::unique_lock<std::mutex> lock(m_);
+		const bool nothing = arrived_ == 0;
+		lock.unlock();
+		if (nothing) return give_up(error, gone());
 	}
 	for (auto& n : named) sets->push_back(n.second);
 	if (!rars.empty()) {
@@ -735,7 +800,7 @@ bool Release::map_split(const Set& set, std::string* error) {
 	}
 	// All pieces have the size of the first, but the last.
 	uint8_t b;
-	if (!raw_read(files.back(), 0, &b, 1)) return give_up(error, "this release is no longer on Usenet");
+	if (!raw_read(files.back(), 0, &b, 1)) return give_up(error, gone());
 	std::lock_guard<std::mutex> lock(m_);
 	const File& first = files_[size_t(files.front())];
 	size_ = 0;
@@ -765,7 +830,7 @@ const RarBlock* Release::volume_head(const std::vector<int>& vols, int v) {
 	int64_t off = rar_first_block(rar_);
 	for (int i = 0; i < 20; i++) {
 		RarBlock b;
-		if (!rar_block(rar_, rd, off, &b) || b.type == RarBlock::Type::End || b.type == RarBlock::Type::Encrypted) return nullptr;
+		if (!rar_block(rar_, rd, off, &b, &headers_[file], &keys_) || b.type == RarBlock::Type::End || b.type == RarBlock::Type::Encrypted) return nullptr;
 		if (b.type == RarBlock::Type::File) return &(heads_[v] = b);
 		off = b.next;
 	}
@@ -783,11 +848,12 @@ bool Release::lay_out(const std::vector<int>& vols, const Entry& e, std::vector<
 	out->push_back({0, b.data_size, vols[size_t(e.volume)], b.data_off});
 	*end_volume = e.volume;
 	*end_off = b.next;
-	if (!b.split_after) return b.data_size == b.size || give_up(error, "the archive is damaged");
+	const int64_t full = b.encrypted ? (b.size + 15) & ~15ll : b.size;  // locked data is padded
+	if (!b.split_after) return b.data_size == full || give_up(error, "the archive is damaged");
 
 	const std::string incomplete = "parts of this release are missing";
 	const int count = int(vols.size()), first = e.volume + 1;
-	const int64_t rest = b.size - b.data_size;
+	const int64_t rest = full - b.data_size;
 	if (first >= count || rest <= 0) return give_up(error, incomplete);
 	const RarBlock* h1 = volume_head(vols, first);
 	if (!h1 || !h1->split_before || h1->data_size <= 0) return give_up(error, incomplete);
@@ -875,6 +941,32 @@ bool Release::lay_out(const std::vector<int>& vols, const Entry& e, std::vector<
 	return true;
 }
 
+std::string Release::no_password() const {
+	return keys_.count() ? "this release is locked and the password that came with it does not open it"
+	                     : "this release is locked and the indexer gave no password for it; try another";
+}
+
+// The key of a locked file: by the archive's own check, or else by whether what comes out is a video.
+bool Release::unlock(const std::vector<Extent>& map, const RarBlock& b, bool video, RarKey* key) {
+	uint8_t start[400];
+	const size_t n = size_t(std::min<int64_t>(sizeof(start), map[0].len)) & ~size_t(15);
+	const bool look = !b.crypt.has_check;
+	if (look && (n == 0 || !raw_read(map[0].file, map[0].off, start, n))) return false;
+	for (size_t i = 0; i < keys_.count(); i++) {
+		RarKey k;
+		if (!keys_.key(b.crypt, i, &k)) continue;
+		if (look) {
+			std::vector<uint8_t> t(start, start + n);
+			// (With locked headers the password has already been proved.)
+			if (!rar_decrypt(k, k.iv, t.data(), n) || !(video_magic(t.data(), n) || (headers_[map[0].file].locked && video))) continue;
+		}
+		keys_.right(i);
+		*key = k;
+		return true;
+	}
+	return false;
+}
+
 bool Release::map_rar(const Set& set, const Request& rq, std::string* error) {
 	std::vector<int> vols;
 	for (auto& p : set.parts) {
@@ -884,6 +976,7 @@ bool Release::map_rar(const Set& set, const Request& rq, std::string* error) {
 	// The files in the archive, in order; the first that is clearly the one asked for ends the search.
 	Entry best;
 	std::vector<Extent> best_map;
+	RarKey best_key;
 	bool best_video = false, found = false, sure = false;
 	std::string refused;
 	int v = 0;
@@ -892,7 +985,7 @@ bool Release::map_rar(const Set& set, const Request& rq, std::string* error) {
 		const int file = vols[size_t(v)];
 		const RarRead rd = [this, file](int64_t o, void* buf, size_t k) { return raw_read(file, o, buf, k); };
 		RarBlock b;
-		if (!rar_block(rar_, rd, off, &b) || b.type == RarBlock::Type::End) {
+		if (!rar_block(rar_, rd, off, &b, &headers_[file], &keys_) || b.type == RarBlock::Type::End) {
 			{
 				std::lock_guard<std::mutex> lock(m_);
 				if (stopping(nullptr) || !failure_.empty()) break;
@@ -901,7 +994,7 @@ bool Release::map_rar(const Set& set, const Request& rq, std::string* error) {
 			off = rar_first_block(rar_);
 			continue;
 		}
-		if (b.type == RarBlock::Type::Encrypted) return give_up(error, "this release is locked with a password");
+		if (b.type == RarBlock::Type::Encrypted) return give_up(error, no_password());
 		if (b.type != RarBlock::Type::File || b.directory || b.size == 0) {
 			off = b.next;
 			continue;
@@ -917,9 +1010,9 @@ bool Release::map_rar(const Set& set, const Request& rq, std::string* error) {
 		const std::string leaf = slash == std::string::npos ? b.name : b.name.substr(slash + 1);
 		const Kind kind = classify(leaf, &base, &number);
 		const bool video = kind == Kind::Video;
-		if (!b.stored || b.encrypted) {
-			const bool matters = video || (kind == Kind::Unknown && b.size > (50 << 20));
-			if (matters) refused = b.encrypted ? "this release is locked with a password" : "this release is compressed, which can't be streamed; try another";
+		const bool matters = video || (kind == Kind::Unknown && b.size > (50 << 20));
+		if (!b.stored) {
+			if (matters) refused = "this release is compressed, which can't be streamed; try another";
 			if (b.split_after) {
 				if (matters) break;
 				return give_up(error, "this release is compressed, which can't be streamed; try another");
@@ -934,11 +1027,18 @@ bool Release::map_rar(const Set& set, const Request& rq, std::string* error) {
 			if (kind == Kind::Rar) refused = "this release is an archive inside an archive, which can't be streamed";
 			continue;
 		}
+		RarKey key;
+		if (b.encrypted && !unlock(map, b, video, &key)) {
+			if (!matters) continue;
+			refused = no_password();
+			break;
+		}
 		sure = video && fits(leaf, rq);
 		if (!found || sure || (video && !best_video) || (video == best_video && b.size > best.block.size)) {
 			best = e;
 			best.block.name = leaf;
 			best_map = map;
+			best_key = key;
 			best_video = video;
 			found = true;
 		}
@@ -949,7 +1049,13 @@ bool Release::map_rar(const Set& set, const Request& rq, std::string* error) {
 	for (int f : vols)
 		if (files_[size_t(f)].part <= 0) files_[size_t(f)].part = part;  // all posted alike; an article corrects it if not
 	extents_ = std::move(best_map);
-	size_ = best.block.size;
+	size_ = plain_size_ = best.block.size;
+	locked_ = best.block.encrypted;
+	if (locked_) {
+		key_ = best_key;
+		size_ = (size_ + 15) & ~15ll;
+		dlog("usenet: locked, and the password opens it");
+	}
 	name_ = best.block.name;
 	return true;
 }

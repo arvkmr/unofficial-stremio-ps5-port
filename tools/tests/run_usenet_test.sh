@@ -24,7 +24,8 @@ else
   { printf '\x1a\x45\xdf\xa3'; head -c 12000000 /dev/urandom; } > "$tmp/video.mkv"
 fi
 if command -v rar >/dev/null; then  # volumes by the real program too
-  mkdir "$tmp/real" && (cd "$tmp" && printf hello > a.nfo && rar a -idq -m0 -v300k real/Film.2020.rar a.nfo video.mkv)
+  mkdir "$tmp/real" && (cd "$tmp" && printf hello > a.nfo && rar a -idq -m0 -v300k real/Film.2020.rar a.nfo video.mkv &&
+    for k in p hp; do mkdir real-$k; rar a -idq -m0 -v300k "-${k}real pässword" real-$k/Film.2020.rar a.nfo video.mkv; done)
 fi
 echo "ready after $SECONDS s"
 # Each group with a provider of its own, all at once.

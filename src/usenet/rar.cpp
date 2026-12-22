@@ -47,8 +47,10 @@ bool block4(const RarRead& read, int64_t off, RarBlock* b) {
 	if (!read(off, d.data(), size)) return false;
 	if ((crc32_of(d.data() + 2, size - 2) & 0xFFFF) != le(h, 2)) return false;
 	b->next = off + size;
+	b->head = size;
 	if (type == 0x73) {
 		b->type = (flags & 0x80) ? RarBlock::Type::Encrypted : RarBlock::Type::Main;
+		b->crypt.version = 4;
 		return true;
 	}
 	if (type == 0x7B) {
@@ -76,6 +78,15 @@ bool block4(const RarRead& read, int64_t off, RarBlock* b) {
 		b->split_before = flags & 1;
 		b->split_after = flags & 2;
 		b->encrypted = flags & 4;
+		if (b->encrypted) {
+			const int by = d[24];  // the RAR version needed: before 2.9 the encryption was another
+			b->crypt.version = by >= 29 ? 4 : 0;
+			const size_t salt_at = name_at + name_len;
+			if ((flags & 0x400) && salt_at + 8 <= size) {
+				b->crypt.salted = true;
+				memcpy(b->crypt.salt, &d[salt_at], 8);
+			}
+		}
 		b->directory = (flags & 0xE0) == 0xE0;
 		b->stored = d[25] == 0x30;
 		b->next = b->data_off + b->data_size;
@@ -105,6 +116,25 @@ bool block5(const RarRead& read, int64_t off, RarBlock* b) {
 	b->data_off = off + 4 + int64_t(d.size());
 	b->data_size = int64_t(data);
 	b->next = b->data_off + b->data_size;
+	b->head = 4 + int64_t(d.size());
+	// Version, flags, rounds, salt, (the file's IV), and a check of the password.
+	const auto crypt = [b](Cursor r, bool file) {
+		const uint64_t version = r.vint(), f = r.vint();
+		const uint8_t* p = r.p;
+		r.skip(file ? 33 : 17);
+		if (!r.ok || version != 0) return;
+		b->crypt.version = 5;
+		b->crypt.salted = true;
+		b->crypt.rounds = p[0];
+		memcpy(b->crypt.salt, p + 1, 16);
+		if (file) memcpy(b->crypt.iv, p + 17, 16);
+		if (!(f & 1)) return;
+		p = r.p;
+		r.skip(12);
+		if (!r.ok) return;
+		b->crypt.has_check = true;
+		memcpy(b->crypt.check, p, 8);
+	};
 	if (type == 1) {
 		b->type = RarBlock::Type::Main;
 		const uint64_t af = c.vint();
@@ -113,6 +143,7 @@ bool block5(const RarRead& read, int64_t off, RarBlock* b) {
 	}
 	if (type == 4) {
 		b->type = RarBlock::Type::Encrypted;
+		crypt(c, false);
 		return true;
 	}
 	if (type == 5) {
@@ -141,7 +172,10 @@ bool block5(const RarRead& read, int64_t off, RarBlock* b) {
 		const uint64_t len = x.vint();
 		if (!x.ok || len > uint64_t(x.end - x.p)) break;
 		Cursor r{x.p, x.p + len};
-		if (r.vint() == 1 && r.ok) b->encrypted = true;
+		if (r.vint() == 1 && r.ok) {
+			b->encrypted = true;
+			crypt(r, true);
+		}
 		x.skip(len);
 	}
 	return true;
@@ -154,9 +188,61 @@ int rar_version(const uint8_t* m) {
 	return m[6] == 0 ? 4 : m[6] == 1 && m[7] == 0 ? 5 : 0;
 }
 
-bool rar_block(int version, const RarRead& read, int64_t off, RarBlock* out) {
+bool rar_block(int version, const RarRead& read, int64_t off, RarBlock* out, RarHeaders* headers, RarKeys* keys) {
 	*out = RarBlock();
-	return (version == 5 ? block5(read, off, out) : block4(read, off, out)) && out->next > off;
+	const auto parse = [&](const RarRead& rd) { return (version == 5 ? block5(rd, off, out) : block4(rd, off, out)) && out->next > off; };
+	if (!headers || !keys || !headers->locked) {
+		if (!parse(read)) return false;
+		if (out->type == RarBlock::Type::Encrypted && headers && keys) {
+			RarKey k;
+			bool opens = false;
+			for (size_t i = 0; i < keys->count() && !opens; i++) {
+				opens = !out->crypt.has_check || keys->key(out->crypt, i, &k);
+				if (opens && out->crypt.has_check) keys->right(i);
+			}
+			if (opens) {
+				headers->locked = true;
+				headers->crypt = out->crypt;
+				out->type = version == 5 ? RarBlock::Type::Other : RarBlock::Type::Main;
+			}
+		}
+		return true;
+	}
+	// Before each header: 16 bytes of IV (RAR 5), or the 8 of the salt its key is made with (RAR 4).
+	const int64_t front = version == 5 ? 16 : 8;
+	uint8_t lead[16] = {0}, probe[16];
+	if (!read(off, lead, size_t(front)) || !read(off + front, probe, 16)) return false;
+	RarCrypt c = headers->crypt;
+	if (version == 5) memcpy(c.iv, lead, 16);
+	else {
+		c.salted = true;
+		memcpy(c.salt, lead, 8);
+	}
+	for (size_t i = 0; i < keys->count(); i++) {
+		RarKey k;
+		if (!keys->key(c, i, &k)) continue;
+		const RarRead open = [&](int64_t o, void* buf, size_t n) {
+			const int64_t at = o - off, first = at & ~15ll;
+			std::vector<uint8_t> t(size_t(((at + int64_t(n) + 15) & ~15ll) - first));
+			uint8_t iv[16];
+			memcpy(iv, k.iv, 16);
+			if ((first > 0 && !read(off + front + first - 16, iv, 16)) || !read(off + front + first, t.data(), t.size()) ||
+			    !rar_decrypt(k, iv, t.data(), t.size())) return false;
+			memcpy(buf, t.data() + (at - first), n);
+			return true;
+		};
+		*out = RarBlock();
+		if (!parse(open)) continue;
+		keys->right(i);
+		const int64_t shift = front + ((out->head + 15) & ~15ll) - out->head;
+		out->next += shift;
+		if (out->data_off) out->data_off += shift;
+		return true;
+	}
+	*out = RarBlock();
+	out->type = RarBlock::Type::Encrypted;
+	out->next = off + 1;
+	return true;
 }
 
 }  // namespace usenet

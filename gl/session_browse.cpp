@@ -284,7 +284,9 @@ void Session::build_board()
             [url]() {
                 Res r;
                 json j;
-                if (fetch_json(url, j, r.error))
+                if (addon_down(url))
+                    r.error = "skipped, the addon is not answering";
+                else if (fetch_json(url, j, r.error))
                     r.items = parse_catalog(j);
                 return r;
             },

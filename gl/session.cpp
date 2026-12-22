@@ -102,7 +102,8 @@ bool Session::init(const std::string &base_dir, const std::string &data_dir, hui
     log_open(data_dir_ + "/log.txt");
     dlog("Stremio %s started, %s", kAppVersion, iso8601_now().c_str());
     http_init(base_dir_ + "/ca-bundle.crt");
-    g_tasks.start(6);
+    g_tasks.start(8);
+    g_tasks_now.start(24); // a stream request per addon; they only wait for the network
     boot_start_ = now_seconds();
     tex_.init(data_dir_ + "/art", renderer_, 6);
     // The app's storage holds the read-ahead: the built-in torrent engine's 6 GB
@@ -135,6 +136,7 @@ void Session::shutdown()
     player_.close();
     bt::Engine::get().shutdown();
     g_tasks.stop();
+    g_tasks_now.stop();
     tex_.shutdown();
     save_progress();
     dlog("closed normally"); // a log that ends without this: a crash, or closed from the PlayStation menu
@@ -823,6 +825,7 @@ void Session::update(float dt, const Cursor &cursor)
 {
     (void)dt;
     g_tasks.drain();
+    g_tasks_now.drain();
     const double now = now_seconds();
     // While the first screen is being got ready, more pictures go up to the GPU each frame.
     const bool arrived = tex_.pump(boot_done_ ? 3 : 12);

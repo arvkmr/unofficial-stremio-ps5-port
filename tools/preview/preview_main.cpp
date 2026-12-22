@@ -429,6 +429,47 @@ int main(int argc, char **argv)
             press(page, Direction::down, 40);
             shoot(page, "detail-4-series-streams");
         }
+        {
+            // The addon tabs: a late addon's streams go in above the cursor, which stays on its stream.
+            sx::DetailContent c = movie;
+            c.stream_tabs = {{"All", static_cast<int>(c.streams.size()), true}, {"SELection", 7, false}, {"Torrentio", 0, true}, {"MediaFusion | ElfHosted", 0, false},
+                             {"TMDB Collections", 0, false}, {"Comet", 12, false}, {"BT4G", 0, false}};
+            for (std::size_t i = 0; i < c.streams.size(); ++i)
+                c.streams[i].id = static_cast<int>(i);
+            sx::Detail page(env);
+            page.set_content(&c);
+            page.enter();
+            settle(page, 90);
+            shoot(page, "detail-5-tabs-all");
+            press(page, Direction::down);
+            press(page, Direction::down);
+            const int id = c.streams[static_cast<std::size_t>(page.stream_index())].id;
+            for (int i = 0; i < 3; ++i)
+            {
+                sx::Stream s = c.streams[0];
+                s.id = 100 + i;
+                c.streams.insert(c.streams.begin(), s);
+            }
+            page.refresh();
+            settle(page, 30);
+            const bool kept = page.stream_index() == 5 && c.streams[5].id == id;
+            shoot(page, "detail-6-tabs-late-streams");
+            c.stream_tab = 5;
+            c.streams.resize(3);
+            page.refresh();
+            const bool top = page.stream_index() == 0;
+            settle(page, 60);
+            shoot(page, "detail-7-tabs-one-addon");
+            c.stream_tab = 2;
+            c.streams.clear();
+            c.streams_status = "Waiting for Torrentio to answer...";
+            page.refresh();
+            settle(page, 60);
+            shoot(page, "detail-8-tabs-waiting");
+            std::printf("tabs: cursor %s, new tab %s\n", kept ? "kept" : "MOVED", top ? "at the top" : "NOT AT THE TOP");
+            if (!kept || !top)
+                return 1;
+        }
     }
     if (wants("search"))
     {

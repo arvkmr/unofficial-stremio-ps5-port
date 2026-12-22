@@ -214,6 +214,7 @@ Nntp Connection::body(const std::string& id, std::string* out) {
 	std::string text;
 	Nntp r = command("BODY <" + id + ">", &code, &text);
 	if (r != Nntp::Ok) return r;
+	answer_ = text.substr(0, text.find('<')).substr(0, 80);
 	if (code == 430 || code == 423 || code == 420) return Nntp::NotFound;
 	if (code != 222) return fail("the server answered " + std::to_string(code));
 	size_t from = 0;

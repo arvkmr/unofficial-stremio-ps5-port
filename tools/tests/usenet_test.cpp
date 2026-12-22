@@ -110,6 +110,13 @@ static void units() {
 	check(usenet::parse_nzb("<nzb><file subject='x &quot;a b.mkv&quot; yEnc'><segments><segment number='2' bytes='5'>b@c</segment>"
 	                        "<segment number=\"99999999\">z</segment><segment number=\"1\">a b\r\nQUIT</segment></segments></file></nzb>", &n) &&
 	          n.files[0].name == "a b.mkv" && n.files[0].segments.size() == 2 && n.files[0].segments[0].id.empty() && n.files[0].segments[1].id == "b@c", "NZB with bad ids");
+	{
+		json r;
+		std::string err;
+		check(!addon_down(g_web + "/x") && !fetch_json(g_web + "/slow", r, err, 1) && addon_down(g_web + "/x") && !addon_down("http://other/x"), "an addon that does not answer is remembered");
+		fetch_json(g_web + "/stats", r, err, 5);
+		check(!addon_down(g_web + "/x"), "and believed again once it answers");
+	}
 	const json j = json::parse(R"({"streams":[{"name":"A","nzbUrl":"https://x/y","servers":["nntps://a:b@h/1"],"behaviorHints":{"filename":"f.mkv"}},
 		{"name":"B","nzbUrl":"https://x/y"},{"name":"C","nzbUrl":"file:///etc/passwd","servers":["nntp://h"]},{"name":"D","url":"https://v"}]})");
 	const auto st = parse_streams(j, "addon");
@@ -138,7 +145,7 @@ int main(int argc, char** argv) {
 	g_servers = {main_server};
 	if (runs("files")) {
 	units();
-	for (const char* r : {"plain", "plain-odd", "split", "plain-obfuscated", "damaged"}) plays(r);
+	for (const char* r : {"plain", "plain-odd", "plain-big", "split", "plain-obfuscated", "damaged"}) plays(r);
 	plays("pack", 1, 2);
 	plays("holes", -1, -1, 3);
 	g_servers = {"nntps://" + account + "localhost:" + std::to_string(nntp) + "/4"};
@@ -148,17 +155,27 @@ int main(int argc, char** argv) {
 	if (runs("archives")) {
 	for (const char* r : {"rar4", "rar5", "rar5-vary", "rar-single", "rar-obfuscated", "rar4-obfuscated", "yenc-names"}) plays(r);
 	if (http_get(g_web + "/real-rar.nzb").ok()) plays("real-rar");
+	for (const char* r : {"locked4", "locked4-long", "locked4-names", "locked4-second", "locked4-in-name"}) plays(r);
+	if (http_get(g_web + "/real-p.nzb").ok())
+		for (const char* r : {"real-p", "real-hp", "real-p-obfuscated", "real-hp-obfuscated"}) plays(r);
 	for (const char* r : {"pack-rar", "pack-rars"}) plays(r, 1, 2);
 	}
 	if (runs("refused")) {
 	refuses("compressed", "compressed");
 	refuses("encrypted", "password");
 	refuses("encrypted4", "password");
-	refuses("password", "password");
+	for (const char* r : {"locked4-wrong", "locked4-names-wrong"}) refuses(r, "does not open it");
+	refuses("locked4-names-none", "gave no password");
+	if (http_get(g_web + "/real-p.nzb").ok()) {
+		for (const char* r : {"real-p-wrong", "real-hp-wrong"}) refuses(r, "does not open it");
+		for (const char* r : {"real-p-none", "real-hp-none"}) refuses(r, "gave no password");
+	}
+	plays("password");  // a password that turns out not to be needed
 	refuses("seven", "7z");
 	refuses("lost-volume", "missing");
 	refuses("lost-end", "missing");
 	refuses("dead", "no longer on Usenet");
+	refuses("dead-names", "no longer on Usenet");
 	refuses("half", "no longer on Usenet");
 	refuses("limit", "Request limit reached");
 	refuses("nothing", "HTTP 404");

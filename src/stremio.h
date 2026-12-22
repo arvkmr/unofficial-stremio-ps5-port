@@ -139,6 +139,8 @@ ApiResult link_read(const std::string& code);
 bool fetch_addon(const std::string& url, Addon& out, std::string& err, const std::atomic<bool>* cancel = nullptr);
 
 // GET an addon resource as JSON.
+// Whether the address's host let a request time out, or could not be found, in the last five minutes.
+bool addon_down(const std::string& url);
 bool fetch_json(const std::string& url, json& out, std::string& err, long timeout_s = 20,
                 const std::atomic<bool>* cancel = nullptr);
 

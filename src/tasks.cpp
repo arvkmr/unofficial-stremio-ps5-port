@@ -3,6 +3,7 @@
 #include "util.h"
 
 Tasks g_tasks;
+Tasks g_tasks_now;
 
 void Tasks::start(int workers) {
 	for (int i = 0; i < workers; i++) threads_.emplace_back([this] { worker_loop(); });

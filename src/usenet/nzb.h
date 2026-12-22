@@ -21,7 +21,7 @@ struct NzbFile {
 
 struct Nzb {
 	std::vector<NzbFile> files;
-	bool has_password = false;  // <meta type="password">: the archives inside are encrypted
+	std::vector<std::string> passwords;  // of the archives inside: <meta type="password">, or {{...}} in the name
 };
 
 // False when the text is not an NZB with at least one usable file.

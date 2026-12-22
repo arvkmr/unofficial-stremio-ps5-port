@@ -339,6 +339,10 @@ void Shell::route_detail(const hui::InputFrame &input, float dt)
             s_.detail_play(detail_.stream_index(), false);
         else if (input.is_pressed(Action::west))
             s_.detail_play(detail_.stream_index(), true);
+        else if (input.is_pressed(Action::page_prev))
+            s_.detail_change_tab(-1);
+        else if (input.is_pressed(Action::page_next))
+            s_.detail_change_tab(1);
     }
     else
     {

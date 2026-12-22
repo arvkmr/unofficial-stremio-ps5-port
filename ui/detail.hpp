@@ -48,6 +48,10 @@ class Detail
   private:
     hui::gfx::Rect episode_rect(int index, bool final_position) const;
     hui::gfx::Rect stream_rect(int index, bool final_position) const;
+    float stream_top() const;
+    float stream_view_h() const;
+    float tab_width(int index) const;
+    void draw_tabs(hui::gfx::DrawList &list) const;
     void draw_info(hui::gfx::DrawList &list) const;
     void draw_episodes(hui::gfx::DrawList &list) const;
     void draw_streams(hui::gfx::DrawList &list) const;
@@ -61,8 +65,11 @@ class Detail
     int hint_serial_ = 0;
     int episode_ = 0;
     int stream_ = 0;
+    int stream_id_ = -1; // the stream under the cursor, which stays under it when others arrive
+    int tab_ = 0;
     hui::ui::Scroller episode_scroll_;
     hui::ui::Scroller stream_scroll_;
+    hui::ui::Scroller tab_scroll_;
     hui::ui::SpringRect ring_;
     hui::tween::Timer swap_; // the panel's content changing
     float age_ = 0.0f;

@@ -7,7 +7,7 @@ Serves over TLS when a certificate is given. The releases are made here from DIR
 are written by this script, stored, so no RAR program is needed. NZBs are at http://127.0.0.1:HTTP_PORT/<release>.nzb.
 Counters are at /stats.
 """
-import http.server, json, os, random, socketserver, ssl, struct, sys, threading, time, zlib
+import hashlib, http.server, json, os, random, socketserver, ssl, struct, subprocess, sys, threading, time, zlib
 
 DIR, NNTP, HTTP = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 CERT = sys.argv[4:6] if len(sys.argv) > 5 else None
@@ -35,9 +35,9 @@ def yenc(data, name, part, total, begin, size):
     return b"".join(out)
 
 
-def post(release, files, subject=None, art=ART, yname=None):
+def post(release, files, subject=None, art=ART, yname=None, meta=""):
     """files: [(name, bytes)]"""
-    xml = ['<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "x">\n<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">\n<head><meta type="title">T &amp; T</meta></head>']
+    xml = ['<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE nzb PUBLIC "-//newzBin//DTD NZB 1.1//EN" "x">\n<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">\n<head><meta type="title">T &amp; T</meta>%s</head>' % meta]
     for k, (name, data) in enumerate(files):
         total = max(1, -(-len(data) // art))
         s = subject(k, name) if subject else '[%d/%d] - &quot;%s&quot; yEnc (1/%d)' % (k + 1, len(files), name, total)
@@ -60,7 +60,37 @@ def b4(kind, flags, body):
     return struct.pack("<H", zlib.crc32(h) & 0xFFFF) + h
 
 
-def rar4(files, vol, method=0x30, encrypted=False):
+def aes(key, iv, data):
+    data += b"\0" * (-len(data) % 16)
+    return subprocess.run(["openssl", "enc", "-aes-%d-cbc" % (len(key) * 8), "-nopad", "-K", key.hex(), "-iv", iv.hex()], input=data, stdout=subprocess.PIPE, check=True).stdout
+
+
+LONG = "a much longer pässword & more, 45 characters."
+
+
+def key4(password, salt):
+    """RAR 3/4's key and IV, with its habit of writing over long passwords while it hashes them."""
+    if password == LONG:  # worked out by the code below, to save time
+        return bytes.fromhex("3939ee76614f78f2f66ec4a027ee1977"), bytes.fromhex("249c88aabf6d4cbcd8e9a5d96c62da0a")
+    raw, h, n, iv = bytearray(password.encode("utf-16-le") + salt), hashlib.sha1(), 0, b""
+    for i in range(0x40000):
+        h.update(raw)
+        at = 64 - (n & 63)
+        while at + 63 < len(raw):
+            w = list(struct.unpack(">16I", raw[at:at + 64]))
+            for t in range(16, 80):
+                x = w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16]
+                w.append((x << 1 | x >> 31) & 0xFFFFFFFF)
+            raw[at:at + 64] = struct.pack("<16I", *w[64:])
+            at += 64
+        h.update(struct.pack("<I", i)[:3])
+        n += len(raw) + 3
+        if i % 0x4000 == 0:
+            iv += h.digest()[19:]
+    return struct.pack("<4I", *struct.unpack(">4I", h.digest()[:16])), iv
+
+
+def rar4(files, vol, method=0x30, encrypted=False, password=None, headers=False):
     """Volumes of exactly `vol` bytes (but the last), as RAR makes them."""
     vols, cur, n = [], None, 0
     def begin():
@@ -69,19 +99,33 @@ def rar4(files, vol, method=0x30, encrypted=False):
     def end(more):
         nonlocal cur
         vols.append(cur + b4(0x7B, 0x4000 | 0x0002 | 0x0008 | (1 if more else 0), struct.pack("<IH", 0, len(vols))))
+    if password:
+        salt = b"saltsalt"
+        key, iv = key4(password, salt)
+        encrypted = True
+    if headers:  # locked too: each with the salt before it
+        lock_it = lambda h: salt + aes(key, iv, h)
+        def begin():
+            nonlocal cur
+            cur = b"Rar!\x1a\x07\x00" + b4(0x73, 0x0001 | 0x0010 | 0x80 | (0x0100 if not vols else 0), b"\0" * 6)
+        def end(more):
+            nonlocal cur
+            vols.append(cur + lock_it(b4(0x7B, 0x4000 | 0x0002 | 0x0008 | (1 if more else 0), struct.pack("<IH", 0, len(vols)))))
     begin()
-    for name, data in files:
+    for name, plain in files:
         pos, nm = 0, name.encode()
+        data = aes(key, iv, plain) if password else plain + b"\0" * (-len(plain) % 16 if encrypted else 0)
         while True:
-            head = 7 + 25 + len(nm) + 8
+            head = 7 + 25 + len(nm) + 8 + (8 if password else 0) + (40 if headers else 0)
             room = vol - len(cur) - head - 13
             if room <= 0:
                 end(True); begin(); continue
             piece = data[pos:pos + room]
             before, after = pos > 0, pos + len(piece) < len(data)
-            fl = 0x8000 | 0x100 | (1 if before else 0) | (2 if after else 0) | (4 if encrypted else 0)
-            body = struct.pack("<IIBIIBBHI", len(piece), len(data) & 0xFFFFFFFF, 3, zlib.crc32(piece if after else data), 0, 29, method, len(nm), 32) + struct.pack("<II", 0, len(data) >> 32) + nm
-            cur += b4(0x74, fl, body) + piece
+            fl = 0x8000 | 0x100 | (1 if before else 0) | (2 if after else 0) | (4 if encrypted else 0) | (0x400 if password else 0)
+            body = struct.pack("<IIBIIBBHI", len(piece), len(plain) & 0xFFFFFFFF, 3, zlib.crc32(piece if after else plain), 0, 29, method, len(nm), 32) + struct.pack("<II", 0, len(plain) >> 32) + nm + (salt if password else b"")
+            h = b4(0x74, fl, body)
+            cur += (lock_it(h) if headers else h) + piece
             pos += len(piece)
             if pos >= len(data):
                 break
@@ -118,15 +162,16 @@ def rar5(files, vol, method=0, vary=False, encrypted=False):
     def end(more):
         vols.append(cur + b5(5, 0, vint(1 if more else 0)))
     begin()
-    for name, data in files:
+    for name, plain in files:
         pos, nm = 0, name.encode()
+        data = plain + b"\0" * (-len(plain) % 16 if encrypted else 0)
         extra = (lambda r: vint(len(r)) + r)(vint(1) + b"\0" * 30) if encrypted else b""
         while True:
             size = vol + (rng.randrange(0, 5000) if vary else 0)
             left = len(data) - pos
             def head(n, after):
                 fl = 2 | (8 if pos else 0) | (16 if after else 0)
-                return b5(2, fl, vint(4) + vint(len(data)) + vint(32) + struct.pack("<I", zlib.crc32(data[pos:pos + n] if after else data)) + vint(method << 7) + vint(1) + vint(len(nm)) + nm, data=n, extra=extra)
+                return b5(2, fl, vint(4) + vint(len(plain)) + vint(32) + struct.pack("<I", zlib.crc32(data[pos:pos + n] if after else plain)) + vint(method << 7) + vint(1) + vint(len(nm)) + nm, data=n, extra=extra)
             room = size - len(cur) - 8
             n = min(left, room - len(head(room, True)))
             if n <= 0:
@@ -152,6 +197,8 @@ def build():
     named = lambda vols, f: [(f(i), d) for i, d in enumerate(vols)]
     post("plain", [("Film.2020.sample.mkv", small[:90000]), ("Film.2020.mkv", v)] + junk)
     post("plain-odd", [("Film.2020.mkv", v)], art=71_234)
+    post("plain-big", [("Film.2020.mkv", v)], art=4_000_000)
+    post("dead-names", [("Film", v)], subject=obf)
     post("split", [("Film.mkv.%03d" % (i + 1), v[i * 1_000_003:(i + 1) * 1_000_003]) for i in range(-(-len(v) // 1_000_003))] + junk)
     post("rar4", junk + named(rar4([nfo, ("Film.2020.mkv", v)], 500_000), old("Film.2020")))
     r5 = rar5([nfo, ("Film.2020.mkv", v)], 50_000)   # over 128 volumes: the headers change size on the way
@@ -170,21 +217,42 @@ def build():
     post("compressed", named(rar5([("Film.mkv", v)], 400_000, method=3), new("Film")))
     post("encrypted", named(rar5([("Film.mkv", v)], 400_000, encrypted=True), new("Film")))
     post("encrypted4", named(rar4([("Film.mkv", v)], 400_000, encrypted=True), old("Film")))
+    pw = lambda *p: "".join('<meta type="password">%s</meta>' % x.replace("&", "&amp;") for x in p)
+    long_one = LONG
+    locked = {
+        "locked4": (rar4([nfo, ("Film.2020.mkv", v)], 400_001, password="s3cret&"), "s3cret&"),
+        "locked4-long": (rar4([("Film.2020.mkv", v)], 400_000, password=long_one), long_one),
+        "locked4-names": (rar4([nfo, ("Film.2020.mkv", v)], 400_000, password=long_one, headers=True), long_one),
+    }
+    for n, (vols, p) in locked.items():
+        post(n, named(vols, old("Film")), meta=pw(p))
+    post("locked4-second", named(locked["locked4"][0], old("Film")), meta=pw("wrong", "s3cret&"))
+    post("locked4-in-name", named(locked["locked4"][0], old("Film")), meta='<meta type="name">Film{{s3cret&amp;}}</meta>')
+    post("locked4-wrong", named(locked["locked4"][0], old("Film")), meta=pw("wrong"))
+    post("locked4-names-wrong", named(locked["locked4-names"][0], old("Film")), meta=pw("wrong"))
+    post("locked4-names-none", named(locked["locked4-names"][0], old("Film")))
     post("seven", [("Film.7z.001", b"7z\xbc\xaf\x27\x1c" + v)])
     post("lost-volume", [x for i, x in enumerate(named(rar4([("Film.mkv", v)], 400_000), old("Film"))) if i != 5])
     post("lost-end", named(rar5([("Film.mkv", v)], 400_000), new("Film"))[:-3])
     if os.path.isdir(os.path.join(DIR, "real")):  # made by the real RAR (run_usenet_test.sh)
         d = os.path.join(DIR, "real")
-        post("real-rar", [(n, open(os.path.join(d, n), "rb").read()) for n in sorted(os.listdir(d))])
+        real = lambda d: [(n, open(os.path.join(d, n), "rb").read()) for n in sorted(os.listdir(d))]
+        post("real-rar", real(d))
+        for kind in ("p", "hp"):
+            files = real(os.path.join(DIR, "real-" + kind))
+            post("real-" + kind, files, meta=pw("no", "real pässword"))
+            post("real-%s-wrong" % kind, files, meta=pw("no"))
+            post("real-%s-none" % kind, files)
+            post("real-%s-obfuscated" % kind, [(hexname(i), x) for i, (n, x) in sorted(enumerate(files), key=lambda x: hexname(x[0])[::-1])], subject=lambda k, n: n, meta=pw("real pässword"))
     if os.environ.get("DUMP"):  # so that unrar can check the archives this script writes
-        for r, vols in (("r4", named(rar4([nfo, ("Film.2020.mkv", v)], 500_000), old("Film"))), ("r5", named(r5, new("Film", 3)))):
+        for r, vols in (("r4", named(rar4([nfo, ("Film.2020.mkv", v)], 500_000), old("Film"))), ("r5", named(r5, new("Film", 3))), *((n, named(x[0], old("Film"))) for n, x in locked.items())):
             os.makedirs(os.path.join(DIR, r))
             for n, data in vols:
                 open(os.path.join(DIR, r, n), "wb").write(data)
     for r in ("dead", "holes", "half", "damaged"):
         post(r, [("Film.mkv", v)])
     mine = lambda r: sorted((m for m in articles if m.startswith(r + ".")), key=lambda m: articles[m][4])
-    gone.update(mine("dead"))
+    gone.update(mine("dead") + mine("dead-names"))
     gone.update(mine("holes")[k] for k in (30, 31, 50))
     gone.update(mine("half")[20:])
     damaged_once.update(mine("damaged")[k] for k in (0, 5, 40))
@@ -270,6 +338,8 @@ class Web(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         global busy_until
         name = self.path.strip("/").replace(".nzb", "")
+        if name == "slow":
+            time.sleep(3)
         if name == "busy":  # every connection is taken for a while
             busy_until, name = time.time() + 5, "plain"
         body, code = releases.get(name), 200

@@ -119,6 +119,15 @@ struct Stream
     std::string tags;       // "HDR10  ·  Dolby Atmos"
     std::string size;       // "18.4 GB"
     std::string seeds;      // "142 seeds", empty for direct links
+    int id = -1;            // the same stream keeps its id when others arrive around it
+};
+
+// One addon's streams, as a tab over the list. The first tab is "All".
+struct StreamTab
+{
+    std::string name;
+    int count = 0;
+    bool loading = false; // it has not answered yet
 };
 
 struct DetailContent
@@ -130,7 +139,9 @@ struct DetailContent
     std::vector<std::string> seasons; // "Season 1", ...
     int season = 0;
     std::vector<Episode> episodes;
-    std::vector<Stream> streams;
+    std::vector<Stream> streams; // those of the open tab
+    std::vector<StreamTab> stream_tabs; // empty with a single addon
+    int stream_tab = 0;
     std::string stream_heading; // "Streams", or the episode they are for
     // What the lists say while they are empty: "Loading streams...", "No streams found".
     std::string episodes_status;

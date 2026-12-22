@@ -283,7 +283,7 @@ void Session::play_stream(const ::Stream &st, bool transcode)
     auto cancel = std::make_shared<std::atomic<bool>>(false);
     launch_cancel_ = cancel;
     const ::Stream s = st;
-    bg<Res>(
+    bg_now<Res>(
         [s, srv, torrent, builtin, usenet, transcode, season, episode, cancel, debrid_play, debrid_keys, debrid_service]() {
             Res r;
             if (usenet)
@@ -534,7 +534,7 @@ void Session::torrent_stats_poll()
         bool has_meta = false;
         std::string log; // the server's stats.json names, for the log
     };
-    bg<Stats>(
+    bg_now<Stats>(
         [url]() {
             Stats s;
             if (TorrentStream::is_url(url))
@@ -1404,7 +1404,7 @@ void Session::watch_select_sub(int index)
             std::vector<Cue> cues;
             std::string error;
         };
-        bg<Res>(
+        bg_now<Res>(
             [url, lang]() {
                 Res r;
                 const HttpResponse h = http_get(url, 30);
@@ -1448,7 +1448,7 @@ void Session::watch_load_addon_subtitles()
     for (const auto &src : sources)
     {
         const std::string name = src.first, url = src.second;
-        bg<std::vector<SubtitleTrack>>(
+        bg_now<std::vector<SubtitleTrack>>(
             [name, url]() {
                 json j;
                 std::string err;

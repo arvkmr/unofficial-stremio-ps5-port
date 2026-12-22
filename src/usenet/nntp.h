@@ -40,10 +40,13 @@ public:
 	// The article's body as sent (yenc_decode reads it), without the final "." line.
 	Nntp body(const std::string& id, std::string* out);
 	Nntp exists(const std::string& id);
+	// The server's last answer to a request for an article.
+	const std::string& answer() const { return answer_; }
 	// What went wrong, for messages. Never holds the user name or the password.
 	const std::string& error() const { return error_; }
 
 private:
+	std::string answer_;
 	Nntp send(const std::string& line);
 	Nntp receive(double deadline);  // more bytes into in_
 	Nntp reply(int* code, std::string* text);

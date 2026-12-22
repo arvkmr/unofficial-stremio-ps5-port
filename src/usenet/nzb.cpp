@@ -118,6 +118,17 @@ std::string name_from_subject(const std::string& s) {
 	return best;
 }
 
+// "The.Release.Name{{password}}", as indexers write it.
+static std::string braced(const std::string& s) {
+	const size_t a = s.find("{{"), b = s.rfind("}}");
+	return a != std::string::npos && b != std::string::npos && b > a + 2 ? s.substr(a + 2, b - a - 2) : "";
+}
+
+static void add_password(const std::string& p, Nzb* out) {
+	if (!p.empty() && p.size() < 512 && out->passwords.size() < 8 && std::find(out->passwords.begin(), out->passwords.end(), p) == out->passwords.end())
+		out->passwords.push_back(p);
+}
+
 bool parse_nzb(const std::string& x, Nzb* out) {
 	*out = Nzb();
 	NzbFile file;
@@ -175,9 +186,18 @@ bool parse_nzb(const std::string& x, Nzb* out) {
 			if (clean && number > 0 && size_t(number) <= kMaxSegments) segs.emplace_back(size_t(number), std::move(s));
 			i = close;
 			continue;
-		} else if (name == "meta" && lower(attribute(x.substr(i + 1, end - i - 1), "type")) == "password") {
-			const size_t close = x.find('<', end);
-			if (close != std::string::npos && !trim(x.substr(end + 1, close - end - 1)).empty()) out->has_password = true;
+		} else if (name == "meta") {
+			const std::string type = lower(attribute(x.substr(i + 1, end - i - 1), "type"));
+			std::string text;
+			if (x.compare(end + 1, 9, "<![CDATA[") == 0) {
+				const size_t close = x.find("]]>", end);
+				if (close != std::string::npos) text = x.substr(end + 10, close - end - 10);
+			} else {
+				const size_t close = x.find('<', end);
+				if (close != std::string::npos) text = unescape(x.substr(end + 1, close - end - 1));
+			}
+			if (type == "password") add_password(trim(text), out);
+			else if (type == "name" || type == "title") add_password(braced(text), out);
 		}
 		i = end + 1;
 	}

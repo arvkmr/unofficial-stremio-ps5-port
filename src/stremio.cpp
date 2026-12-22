@@ -1,5 +1,7 @@
 #include "stremio.h"
 
+#include <map>
+#include <mutex>
 #include <algorithm>
 
 #include "http.h"
@@ -137,9 +139,30 @@ std::string Addon::resource_url(const std::string& resource, const std::string& 
 	return u + ".json";
 }
 
+static std::mutex g_down_m;
+static std::map<std::string, double> g_down;  // host -> when to believe in it again
+
+static std::string host_of(const std::string& url) {
+	const size_t a = url.find("://");
+	const size_t from = a == std::string::npos ? 0 : a + 3;
+	return url.substr(from, url.find('/', from) - from);
+}
+
+bool addon_down(const std::string& url) {
+	std::lock_guard<std::mutex> lock(g_down_m);
+	const auto it = g_down.find(host_of(url));
+	return it != g_down.end() && now_seconds() < it->second;
+}
+
 bool fetch_json(const std::string& url, json& out, std::string& err, long timeout_s,
                 const std::atomic<bool>* cancel) {
 	HttpResponse r = http_get(url, timeout_s, cancel);
+	{
+		const std::string e = lower(r.error);
+		std::lock_guard<std::mutex> lock(g_down_m);
+		if (r.status > 0) g_down.erase(host_of(url));
+		else if (e.find("timed out") != std::string::npos || e.find("resolve host") != std::string::npos) g_down[host_of(url)] = now_seconds() + 300;
+	}
 	if (!r.ok()) {
 		err = r.describe();
 		return false;

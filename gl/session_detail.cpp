@@ -277,6 +277,9 @@ void Session::open_title(const Title &t, const std::string &streams_video)
     d_seasons_.clear();
     d_streams_.clear();
     d_found_.clear();
+    d_found_from_.clear();
+    d_sources_.clear();
+    d_tab_ = 0;
     d_video_id_.clear();
     ++d_gen_;
     ++d_meta_gen_;
@@ -304,14 +307,17 @@ void Session::open_title(const Title &t, const std::string &streams_video)
         ::Meta meta;
         std::string error;
     };
-    bg<Res>(
+    bg_now<Res>(
         [urls]() {
             Res r;
-            for (const auto &u : urls)
+            // An addon that has just let a request time out goes last, and none may hold up the next for long.
+            std::vector<std::string> order = urls;
+            std::stable_partition(order.begin(), order.end(), [](const std::string &u) { return !addon_down(u); });
+            for (const auto &u : order)
             {
                 json j;
                 std::string err;
-                if (!fetch_json(u, j, err))
+                if (!fetch_json(u, j, err, &u == &order.back() ? 20 : 8))
                 {
                     r.error = err;
                     continue;
@@ -561,8 +567,13 @@ void Session::detail_load_streams(const std::string &video_id, const std::string
     d_video_id_ = video_id;
     d_stream_heading_ = heading;
     d_found_.clear();
+    d_found_from_.clear();
+    d_sources_.clear();
+    d_tab_ = 0;
     d_streams_.clear();
     detail.streams.clear();
+    detail.stream_tabs.clear();
+    detail.stream_tab = 0;
     detail.stream_heading = heading;
     d_answered_ = 0;
 
@@ -582,9 +593,15 @@ void Session::detail_load_streams(const std::string &video_id, const std::string
         changed_ |= kDetail;
         return;
     }
-    detail.streams_status = "Loading streams... (0 of " + std::to_string(sources.size()) + " addons answered)";
     for (const auto &s : sources)
     {
+        d_sources_.emplace_back();
+        d_sources_.back().name = s.first;
+    }
+    detail_refresh_streams();
+    for (std::size_t from = 0; from < sources.size(); ++from)
+    {
+        const auto &s = sources[from];
         const std::string name = s.first, url = s.second;
         struct Res
         {
@@ -592,7 +609,7 @@ void Session::detail_load_streams(const std::string &video_id, const std::string
             std::string error;
         };
         const debrid::Credentials keys = debrid_creds();
-        bg<Res>(
+        bg_now<Res>(
             [name, url, keys]() {
                 Res r;
                 json j;
@@ -604,10 +621,13 @@ void Session::detail_load_streams(const std::string &video_id, const std::string
                 }
                 return r;
             },
-            [this, gen, name, keys](Res &r) {
+            [this, gen, name, keys, from](Res &r) {
                 if (gen != d_gen_)
                     return;
                 ++d_answered_;
+                StreamSource &source = d_sources_[from];
+                source.answered = true;
+                source.error = r.error;
                 if (!r.error.empty())
                     dlog("streams from %s: %s", name.c_str(), r.error.c_str());
                 std::size_t usenet = 0, shown = 0;
@@ -618,6 +638,8 @@ void Session::detail_load_streams(const std::string &video_id, const std::string
                     if (!debrid::listed(st, keys))
                         continue;
                     d_found_.push_back(st);
+                    d_found_from_.push_back(static_cast<int>(from));
+                    ++source.count;
                     ++shown;
                     usenet += st.usenet() ? 1 : 0;
                 }
@@ -629,8 +651,26 @@ void Session::detail_load_streams(const std::string &video_id, const std::string
     changed_ |= kDetail;
 }
 
+void Session::detail_change_tab(int delta)
+{
+    const int tabs = static_cast<int>(detail.stream_tabs.size());
+    if (tabs == 0)
+        return;
+    d_tab_ = (d_tab_ + delta + tabs) % tabs;
+    detail_refresh_streams();
+}
+
 void Session::detail_refresh_streams()
 {
+    // Each addon has a tab, so that one that answers can be looked at while others are still at it.
+    detail.stream_tabs.clear();
+    detail.stream_tab = d_tab_;
+    if (d_sources_.size() > 1)
+    {
+        detail.stream_tabs.push_back({"All", static_cast<int>(d_found_.size()), d_answered_ < d_pending_});
+        for (const StreamSource &s : d_sources_)
+            detail.stream_tabs.push_back({s.name, s.count, !s.answered});
+    }
     // Best picture first, then the better seeded.
     std::vector<std::size_t> order(d_found_.size());
     for (std::size_t i = 0; i < order.size(); ++i)
@@ -645,35 +685,46 @@ void Session::detail_refresh_streams()
     detail.streams.clear();
     for (std::size_t i : order)
     {
+        if (d_tab_ > 0 && d_found_from_[i] != d_tab_ - 1)
+            continue;
         d_streams_.push_back(d_found_[i]);
         detail.streams.push_back(view_of(d_found_[i]));
+        detail.streams.back().id = static_cast<int>(i);
     }
     // The next episode: a stream like the last one once the streams are in
     // (same binge group, else the same addon, else the first).
     if (autoplay_pending_)
     {
+        // From all the addons, whichever tab is open.
         int pick = -1;
-        for (std::size_t i = 0; i < d_streams_.size() && pick < 0; ++i)
-            if (!autoplay_binge_.empty() && d_streams_[i].binge_group == autoplay_binge_)
-                pick = static_cast<int>(i);
+        for (std::size_t i = 0; i < order.size() && pick < 0; ++i)
+            if (!autoplay_binge_.empty() && d_found_[order[i]].binge_group == autoplay_binge_)
+                pick = static_cast<int>(order[i]);
         const bool all = d_answered_ >= d_pending_;
         if (pick < 0 && all)
-            for (std::size_t i = 0; i < d_streams_.size() && pick < 0; ++i)
-                if (d_streams_[i].addon == autoplay_addon_)
-                    pick = static_cast<int>(i);
-        if (pick < 0 && all && !d_streams_.empty())
-            pick = 0;
+            for (std::size_t i = 0; i < order.size() && pick < 0; ++i)
+                if (d_found_[order[i]].addon == autoplay_addon_)
+                    pick = static_cast<int>(order[i]);
+        if (pick < 0 && all && !order.empty())
+            pick = static_cast<int>(order[0]);
         if (pick >= 0)
         {
             autoplay_pending_ = false;
-            play_stream(d_streams_[static_cast<std::size_t>(pick)], false);
+            play_stream(d_found_[static_cast<std::size_t>(pick)], false);
         }
         else if (all)
         {
             autoplay_pending_ = false;
         }
     }
-    if (d_answered_ < d_pending_)
+    if (d_tab_ > 0)
+    {
+        const StreamSource &s = d_sources_[static_cast<std::size_t>(d_tab_ - 1)];
+        detail.streams_status = !s.answered        ? "Waiting for " + s.name + " to answer..."
+                                : !s.error.empty() ? s.name + " did not answer: " + s.error
+                                                   : s.name + " has no streams for this.";
+    }
+    else if (d_answered_ < d_pending_)
         detail.streams_status = "Loading streams... (" + std::to_string(d_answered_) + " of " + std::to_string(d_pending_) +
                                 " addons answered)";
     else if (detail.streams.empty())
