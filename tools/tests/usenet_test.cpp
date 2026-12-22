@@ -12,7 +12,9 @@ extern "C" {
 #include <libavformat/avformat.h>
 }
 
+#include "debrid.h"
 #include "http.h"
+#include "stream_json.hpp"
 #include "stremio.h"
 #include "usenet/nntp.h"
 #include "usenet/nzb.h"
@@ -111,6 +113,13 @@ static void units() {
 	const json j = json::parse(R"({"streams":[{"name":"A","nzbUrl":"https://x/y","servers":["nntps://a:b@h/1"],"behaviorHints":{"filename":"f.mkv"}},
 		{"name":"B","nzbUrl":"https://x/y"},{"name":"C","nzbUrl":"file:///etc/passwd","servers":["nntp://h"]},{"name":"D","url":"https://v"}]})");
 	const auto st = parse_streams(j, "addon");
+	debrid::Credentials none, torbox, rd;
+	torbox.torbox_key = "k";
+	rd.realdebrid_key = "k";
+	for (const auto& keys : {none, torbox, rd})
+		check(debrid::listed(st[0], keys) && debrid::service_for(st[0], keys, 1, 2) == debrid::Service::none, "a Usenet stream is listed, and not sent to a debrid service");
+	const Stream again = stream_from_json(json::parse(stream_to_json(st[0]).dump()));
+	check(again.usenet() && again.playable() && again.nzb_url == st[0].nzb_url && again.nzb_servers == st[0].nzb_servers, "Continue Watching keeps it");
 	check(st.size() == 2 && st[0].usenet() && st[0].filename == "f.mkv" && !st[1].usenet(), "streams from an addon");
 }
 

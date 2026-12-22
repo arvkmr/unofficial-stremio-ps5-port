@@ -610,6 +610,7 @@ void Session::detail_load_streams(const std::string &video_id, const std::string
                 ++d_answered_;
                 if (!r.error.empty())
                     dlog("streams from %s: %s", name.c_str(), r.error.c_str());
+                std::size_t usenet = 0, shown = 0;
                 for (auto &st : r.streams)
                 {
                     // A stream only a debrid service could play is listed with a key for it; torrents Torbox does not
@@ -617,7 +618,11 @@ void Session::detail_load_streams(const std::string &video_id, const std::string
                     if (!debrid::listed(st, keys))
                         continue;
                     d_found_.push_back(st);
+                    ++shown;
+                    usenet += st.usenet() ? 1 : 0;
                 }
+                if (r.error.empty())
+                    dlog("streams from %s: %zu, %zu listed, %zu of them Usenet", name.c_str(), r.streams.size(), shown, usenet);
                 detail_refresh_streams();
             });
     }

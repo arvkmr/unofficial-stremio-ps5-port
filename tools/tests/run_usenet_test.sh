@@ -9,9 +9,9 @@ tmp=$(mktemp -d)
 trap 'pkill -P $$ 2>/dev/null || true; pkill -f "mock_nntp_server.py $tmp " 2>/dev/null || true; [ -n "${KEEP:-}" ] || rm -rf "$tmp"' EXIT
 trap 'exit 1' INT TERM
 [ -z "${KEEP:-}" ] || echo "kept: $tmp"
-flags=(-std=c++20 -g -O1 -Wall -Wextra ${SANITIZE:+-fsanitize=$SANITIZE} -I"$root/src" -isystem "$root/third_party" $(pkg-config --cflags libavformat))
+flags=(-std=c++20 -g -O1 -Wall -Wextra ${SANITIZE:+-fsanitize=$SANITIZE} -I"$root/src" -I"$root/gl" -isystem "$root/third_party" $(pkg-config --cflags libavformat))
 jobs=()
-for f in "$root/tools/tests/usenet_test.cpp" "$root"/src/usenet/*.cpp "$root"/src/{stremio,http,util}.cpp; do
+for f in "$root/tools/tests/usenet_test.cpp" "$root"/src/usenet/*.cpp "$root"/src/{stremio,debrid,http,util}.cpp; do
   ${CXX:-clang++-18} "${flags[@]}" -c "$f" -o "$tmp/$(basename "$f").o" & jobs+=($!)
 done
 for j in "${jobs[@]}"; do wait "$j"; done
