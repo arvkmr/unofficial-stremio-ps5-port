@@ -102,8 +102,8 @@ bool Session::init(const std::string &base_dir, const std::string &data_dir, hui
     log_open(data_dir_ + "/log.txt");
     dlog("Stremio %s started, %s", kAppVersion, iso8601_now().c_str());
     http_init(base_dir_ + "/ca-bundle.crt");
-    g_tasks.start(8);
-    g_tasks_now.start(24); // a stream request per addon; they only wait for the network
+    g_tasks.start(6);
+    g_tasks_now.start_on_demand(12); // a stream request per addon; they only wait for the network
     boot_start_ = now_seconds();
     tex_.init(data_dir_ + "/art", renderer_, 6);
     // The app's storage holds the read-ahead: the built-in torrent engine's 6 GB

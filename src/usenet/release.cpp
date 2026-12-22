@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <regex>
+#include <system_error>
 
 #include "../util.h"
 
@@ -15,7 +16,10 @@ namespace {
 // Memory, not the console's storage: reading a cache back from storage starved the player (see netstream.cpp).
 const int64_t kAhead = 192ll << 20;  // downloaded ahead of the reader: 25 s of a 60 Mbit/s remux
 const int64_t kCache = 256ll << 20;  // with what is behind it, for short steps back
-const int kMaxConnections = 20;      // of one provider, whatever the account allows: each is a thread
+// Of one provider, whatever the account allows. Each is a thread, and the console only allows so many: these are as
+// many as netstream.cpp has, so that with the player's own the total is one that is known to work.
+const int kMaxConnections = 7;
+const int kMaxBackup = 2;
 const int kMaxHoles = 8;             // articles nobody has that are played over as zeros, before giving up
 const int kBadTries = 3;             // a damaged article is asked for again this many times
 const double kSpeedLogEvery = 30;
@@ -613,8 +617,22 @@ bool Release::open(const std::string& xml, const Request& rq, const std::atomic<
 	live_.resize(servers_.size());
 	cancel_ = cancel;
 	for (size_t s = 0; s < servers_.size(); s++)
-		for (int i = 0; i < std::min(servers_[s].connections, s ? kMaxConnections / 2 : kMaxConnections); i++)
-			threads_.emplace_back([this, s, i] { worker(int(s), i == 0); });
+		for (int i = 0; i < std::min(servers_[s].connections, s ? kMaxBackup : kMaxConnections); i++) {
+			try {
+				threads_.emplace_back([this, s, i] { worker(int(s), i == 0); });
+			} catch (const std::system_error& e) {
+				dlog("usenet: no thread for connection %d of server %zu: %s", i + 1, s + 1, e.what());
+				if (i > 0) break;  // fewer will do
+				if (s == 0) {
+					*error = "the console has no threads left for it; close Stremio and open it again";
+					stop();
+					return false;
+				}
+				std::lock_guard<std::mutex> lock(m_);
+				live_[s].dead = true;
+				live_[s].error = "no thread left for it";
+			}
+		}
 
 	Set set;
 	bool ok = choose(rq, &set, error);

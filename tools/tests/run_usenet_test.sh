@@ -11,11 +11,11 @@ trap 'exit 1' INT TERM
 [ -z "${KEEP:-}" ] || echo "kept: $tmp"
 flags=(-std=c++20 -g -O1 -Wall -Wextra ${SANITIZE:+-fsanitize=$SANITIZE} -I"$root/src" -I"$root/gl" -isystem "$root/third_party" $(pkg-config --cflags libavformat))
 jobs=()
-for f in "$root/tools/tests/usenet_test.cpp" "$root"/src/usenet/*.cpp "$root"/src/{stremio,debrid,http,util}.cpp; do
+for f in "$root/tools/tests/usenet_test.cpp" "$root"/src/usenet/*.cpp "$root"/src/{stremio,debrid,http,util,tasks}.cpp; do
   ${CXX:-clang++-18} "${flags[@]}" -c "$f" -o "$tmp/$(basename "$f").o" & jobs+=($!)
 done
 for j in "${jobs[@]}"; do wait "$j"; done
-${CXX:-clang++-18} "${flags[@]}" "$tmp"/*.o $(pkg-config --libs libavformat libavcodec libavutil) -lcurl -lcrypto -lpthread -o "$tmp/test"
+${CXX:-clang++-18} "${flags[@]}" "$tmp"/*.o $(pkg-config --libs libavformat libavcodec libavutil) -lcurl -lcrypto -lpthread -ldl -o "$tmp/test"
 echo "built in $SECONDS s"
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout "$tmp/key.pem" -out "$tmp/cert.pem" 2>/dev/null
 if command -v ffmpeg >/dev/null; then

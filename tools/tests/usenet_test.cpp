@@ -14,6 +14,7 @@ extern "C" {
 
 #include "debrid.h"
 #include "http.h"
+#include "tasks.h"
 #include "stream_json.hpp"
 #include "stremio.h"
 #include "usenet/nntp.h"
@@ -81,6 +82,63 @@ static void refuses(const std::string& release, const char* why) {
 	UsenetStream::discard(url);
 }
 
+// The PS5 refuses threads above some number: here too, when asked.
+static std::atomic<int> g_threads_left{1 << 30};
+#if !defined(__SANITIZE_THREAD__) && !__has_feature(thread_sanitizer) && !__has_feature(address_sanitizer)
+#include <dlfcn.h>
+extern "C" int pthread_create(pthread_t* t, const pthread_attr_t* a, void* (*f)(void*), void* arg) noexcept {
+	static const auto real = reinterpret_cast<int (*)(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*)>(dlsym(RTLD_NEXT, "pthread_create"));
+	if (g_threads_left.fetch_sub(1) <= 0) return EAGAIN;
+	return real(t, a, f, arg);
+}
+static const bool g_can_limit = true;
+#else
+static const bool g_can_limit = false;
+#endif
+
+static void tasks() {
+	g_tasks.start(2);
+	Tasks now;
+	now.start_on_demand(12);
+	std::atomic<int> at_once{0}, peak{0};
+	int done = 0;
+	const auto wait = [&](int n) {
+		for (const double t = now_seconds(); done < n && now_seconds() - t < 10; std::this_thread::sleep_for(std::chrono::milliseconds(5))) {
+			now.drain();
+			g_tasks.drain();
+		}
+		return done == n;
+	};
+	const auto slow = [&] {
+		const int k = ++at_once;
+		for (int p = peak; k > p && !peak.compare_exchange_weak(p, k);) {
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		at_once--;
+		return 1;
+	};
+	for (int i = 0; i < 30; i++) now.run<int>(slow, [&](int&) { done++; });
+	check(wait(30) && peak == 12, "requests run side by side, up to " + std::to_string(peak.load()));
+	now.run<int>([]() -> int { throw std::runtime_error("no"); }, [&](int& v) { done += v == 0; });
+	check(wait(31), "one that throws still gets its answer");
+	std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+	if (g_can_limit) {
+		g_threads_left = 0;
+		now.run<int>(slow, [&](int&) { done++; });
+		check(wait(32), "with no thread left the others do it");
+		std::string err;
+		const std::string none = open_it("plain", &err);
+		check(none.empty() && err.find("no threads left") != std::string::npos, "a stream without a thread says so: " + err);
+		g_threads_left = 3;
+		const std::string url = open_it("plain", &err);
+		g_threads_left = 1 << 30;
+		check(!url.empty(), "with 3 threads left it plays with fewer connections " + err);
+		UsenetStream::discard(url);
+	}
+	now.stop();
+	g_tasks.stop();
+}
+
 static void units() {
 	{
 		char dir[] = "/tmp/logtestXXXXXX";
@@ -145,6 +203,7 @@ int main(int argc, char** argv) {
 	g_servers = {main_server};
 	if (runs("files")) {
 	units();
+	tasks();
 	for (const char* r : {"plain", "plain-odd", "plain-big", "split", "plain-obfuscated", "damaged"}) plays(r);
 	plays("pack", 1, 2);
 	plays("holes", -1, -1, 3);

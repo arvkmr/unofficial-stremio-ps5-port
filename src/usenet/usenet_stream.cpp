@@ -7,6 +7,7 @@ extern "C" {
 
 #include <map>
 #include <mutex>
+#include <system_error>
 #include <thread>
 
 #include "../http.h"
@@ -37,7 +38,11 @@ std::shared_ptr<usenet::Release> take(const std::string& url) {
 void let_go(std::shared_ptr<usenet::Release> r) {
 	if (!r) return;
 	r->stop();
-	std::thread([r = std::move(r)]() mutable { r.reset(); }).detach();
+	try {
+		std::thread([r]() mutable { r.reset(); }).detach();
+	} catch (const std::system_error&) {
+		// No thread to be had: it ends here, a little slower.
+	}
 }
 
 }  // namespace

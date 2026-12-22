@@ -454,6 +454,12 @@ void Session::play_stream(const ::Stream &st, bool transcode)
                     say(r.error, 8.0, true);
                 return;
             }
+            if (r.url.empty())
+            {
+                watch_stop(false);
+                say("This stream could not be opened. Try another.", 8.0, true);
+                return;
+            }
             if (builtin)
                 t_stats_url_ = r.url;
             else if (r.file_idx >= 0)
