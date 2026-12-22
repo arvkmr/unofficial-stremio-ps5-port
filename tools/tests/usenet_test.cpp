@@ -80,6 +80,19 @@ static void refuses(const std::string& release, const char* why) {
 }
 
 static void units() {
+	{
+		char dir[] = "/tmp/logtestXXXXXX";
+		const std::string log = std::string(mkdtemp(dir)) + "/log.txt";
+		for (int i = 0; i < 8; i++) {
+			log_open(log);
+			dlog("session %d", i);
+		}
+		std::string now, one, five;
+		read_file(log, now);
+		read_file(log + ".1", one);
+		read_file(log + ".5", five);
+		check(now.find(" session 7\n") == 12 && one.find("session 6") != std::string::npos && five.find("session 2") != std::string::npos && !file_exists(log + ".6"), "earlier logs are kept");
+	}
 	usenet::Server s;
 	check(usenet::parse_server("nntps://me%40home:p%40ss%2Fw%3Ard%251@news.example.com:563/100", &s) && s.tls && s.port == 563 && s.user == "me@home" &&
 	          s.pass == "p@ss/w:rd%1" && s.host == "news.example.com" && s.connections == 100, "server address");

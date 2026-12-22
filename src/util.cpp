@@ -21,6 +21,12 @@ static std::mutex g_log_mutex;
 void log_open(const std::string& path) {
 	std::lock_guard<std::mutex> lock(g_log_mutex);
 	if (g_log) fclose(g_log);
+	// The logs of the sessions before stay, newest first (log.txt.1 ... log.txt.5): after a crash, the app has to be
+	// opened again before its storage can be read, and that used to erase the log that said what happened.
+	const int kKept = 5;
+	remove((path + "." + std::to_string(kKept)).c_str());
+	for (int i = kKept - 1; i >= 1; i--) rename((path + "." + std::to_string(i)).c_str(), (path + "." + std::to_string(i + 1)).c_str());
+	rename(path.c_str(), (path + ".1").c_str());
 	g_log = fopen(path.c_str(), "w");
 }
 
@@ -41,7 +47,14 @@ void dlog(const char* fmt, ...) {
 	fflush(stdout);
 #endif
 	if (g_log) {
-		fprintf(g_log, "%s\n", buf);
+		// UTC, as in the console's own error history.
+		struct timeval tv;
+		gettimeofday(&tv, nullptr);
+		const time_t t = tv.tv_sec;
+		struct tm tm;
+		char when[16] = "";
+		if (gmtime_r(&t, &tm)) strftime(when, sizeof(when), "%H:%M:%S", &tm);
+		fprintf(g_log, "%s.%03d %s\n", when, int(tv.tv_usec / 1000), buf);
 		fflush(g_log);
 	}
 }

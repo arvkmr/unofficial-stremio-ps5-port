@@ -100,6 +100,7 @@ bool Session::init(const std::string &base_dir, const std::string &data_dir, hui
     renderer_ = renderer;
     make_dirs(data_dir_);
     log_open(data_dir_ + "/log.txt");
+    dlog("Stremio %s started, %s", kAppVersion, iso8601_now().c_str());
     http_init(base_dir_ + "/ca-bundle.crt");
     g_tasks.start(6);
     boot_start_ = now_seconds();
@@ -136,6 +137,7 @@ void Session::shutdown()
     g_tasks.stop();
     tex_.shutdown();
     save_progress();
+    dlog("closed normally"); // a log that ends without this: a crash, or closed from the PlayStation menu
 }
 
 // ---------------------------------------------------------------------------
