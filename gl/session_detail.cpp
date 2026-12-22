@@ -160,6 +160,8 @@ Stream view_of(const ::Stream &st)
         v.seeds = std::to_string(seeds) + (seeds == 1 ? " seed" : " seeds");
     else if (!st.info_hash.empty())
         v.seeds = "torrent";
+    else if (st.usenet())
+        v.seeds = "Usenet";
     return v;
 }
 

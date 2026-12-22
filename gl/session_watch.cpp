@@ -11,6 +11,7 @@
 #include "http.h"
 #include "torrent/engine.h"
 #include "torrent/torrent_stream.h"
+#include "usenet/usenet_stream.h"
 
 #include <algorithm>
 #include <chrono>
@@ -151,7 +152,8 @@ void Session::play_stream(const ::Stream &st, bool transcode)
     const debrid::Credentials debrid_keys = debrid_creds();
     const debrid::Service debrid_service = debrid::service_for(st, debrid_keys, debrid_season, debrid_episode);
     const bool debrid_play = debrid_service != debrid::Service::none;
-    if (st.url.empty() && st.info_hash.empty() && !debrid_play)
+    const bool usenet = !debrid_play && st.usenet();
+    if (st.url.empty() && st.info_hash.empty() && !debrid_play && !usenet)
     {
         refuse("Connect Real-Debrid or Torbox in Settings to play this stream.");
         return;
@@ -163,6 +165,11 @@ void Session::play_stream(const ::Stream &st, bool transcode)
     if (torrent && !builtin && srv.empty())
     {
         refuse("Torrent streams need your Stremio streaming server: set it in Settings.");
+        return;
+    }
+    if (transcode && usenet)
+    {
+        refuse("Usenet streams can't be transcoded: play this one directly.");
         return;
     }
     if (transcode && srv.empty())
@@ -243,6 +250,11 @@ void Session::play_stream(const ::Stream &st, bool transcode)
     launch.stages = {"Finding sources", "Connecting to peers", "Filling the buffer", "Starting"};
     if (debrid_play)
         launch.stages[1] = std::string("Getting the link from ") + debrid::service_name(debrid_service);
+    if (usenet)
+    {
+        launch.stages[0] = "Finding the video on Usenet";
+        launch.stages[1] = "Opening the video";
+    }
     launch.stage = 0;
     launch.progress = -1.0f;
     launch.torrent = torrent;
@@ -272,8 +284,16 @@ void Session::play_stream(const ::Stream &st, bool transcode)
     launch_cancel_ = cancel;
     const ::Stream s = st;
     bg<Res>(
-        [s, srv, torrent, builtin, transcode, season, episode, cancel, debrid_play, debrid_keys, debrid_service]() {
+        [s, srv, torrent, builtin, usenet, transcode, season, episode, cancel, debrid_play, debrid_keys, debrid_service]() {
             Res r;
+            if (usenet)
+            {
+                std::string err;
+                r.url = UsenetStream::open(s.nzb_url, s.nzb_servers, season, episode, s.file_must_include, cancel.get(), &err);
+                if (r.url.empty())
+                    r.error = err == "cancelled" ? err : "Can't play this from Usenet: " + err + ".";
+                return r;
+            }
             std::string media = s.url;
             if (!s.url.empty())
                 r.headers = s.request_headers;
@@ -423,7 +443,10 @@ void Session::play_stream(const ::Stream &st, bool transcode)
         },
         [this, gen, start, title, subtitle, srv, s, builtin](Res &r) {
             if (gen != w_gen_ || !launch_open)
+            {
+                UsenetStream::discard(r.url); // left while it was opening
                 return;
+            }
             if (!r.error.empty())
             {
                 watch_stop(false);

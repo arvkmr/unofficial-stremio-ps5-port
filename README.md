@@ -182,6 +182,10 @@ Fewer buffering stops:
   (4K, 1080p, 720p, ...) before you pick one.
 - **Player** (FFmpeg, hardware decoding) with subtitles (from addons), audio
   track selection, seeking, and resume (Continue Watching).
+- **Usenet streams** from addons that send an NZB with your provider's servers (AIOStreams with
+  its NNTP service, for example): the app gets the articles itself, over TLS, just ahead of what
+  you're watching. Plain, split and uncompressed RAR releases play; compressed, 7z and
+  password-protected ones can't be streamed.
 - **Torrent statistics** (peers, speed, progress) while a torrent starts.
 - **Profiles**: one Stremio account per person, chosen on a Who's watching? screen.
 - **Updates inside the app**: it finds, downloads, verifies and installs new versions.

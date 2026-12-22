@@ -23,6 +23,7 @@ extern "C" {
 #include "netstream.h"
 #include "stremio.h"
 #include "torrent/torrent_stream.h"
+#include "usenet/usenet_stream.h"
 #include "util.h"
 
 static const int kOutRate = 48000;
@@ -262,6 +263,7 @@ void Player::demux_thread() {
 	demux_run();
 	// The input is closed by now; the network stream behind it goes last.
 	if (TorrentStream::is_ours(main_pb_)) TorrentStream::close_avio(&main_pb_);
+	else if (UsenetStream::is_ours(main_pb_)) UsenetStream::close_avio(&main_pb_);
 	else if (main_pb_) NetStream::close_avio(&main_pb_);
 }
 
@@ -298,11 +300,13 @@ void Player::demux_run() {
 	NetStream::install(fmt_, &io_hooks_);
 	dlog("player: opening %s", opts_.url.c_str());
 	bool torrent = TorrentStream::is_url(opts_.url);
-	if (torrent || starts_with(opts_.url, "http://") || starts_with(opts_.url, "https://")) {
+	bool usenet = UsenetStream::is_url(opts_.url);
+	if (torrent || usenet || starts_with(opts_.url, "http://") || starts_with(opts_.url, "https://")) {
 		std::string err;
-		// A torrent from the built-in engine, or HTTP(S) through libcurl.
+		// A torrent from the built-in engine, a video on Usenet, or HTTP(S) through libcurl.
 		main_pb_ = torrent ? TorrentStream::open_avio(opts_.url, &abort_, &err)
-		                   : NetStream::open_avio(opts_.url, opts_.headers, &abort_, &err, opts_.parallel);
+		           : usenet ? UsenetStream::open_avio(opts_.url, &abort_, &err)
+		                    : NetStream::open_avio(opts_.url, opts_.headers, &abort_, &err, opts_.parallel);
 		if (!main_pb_) {
 			avformat_free_context(fmt_);
 			fmt_ = nullptr;
@@ -317,7 +321,9 @@ void Player::demux_run() {
 		// the part the server has least of, so it could take minutes before
 		// the first frame. Start from the beginning instead, without them;
 		// the first seek opens the file again with the index (see seek()).
-		std::string magic = torrent ? TorrentStream::of(main_pb_)->peek(4) : NetStream::of(main_pb_)->peek(4);
+		std::string magic = torrent ? TorrentStream::of(main_pb_)->peek(4)
+		                    : usenet ? UsenetStream::of(main_pb_)->peek(4)
+		                             : NetStream::of(main_pb_)->peek(4);
 		if (opts_.start <= 0 && magic == "\x1A\x45\xDF\xA3") {
 			main_pb_->seekable = 0;
 			quick_ = true;
@@ -506,6 +512,7 @@ void Player::demux_run() {
 			std::string why;
 			if (NetStream* ns = main_pb_ ? NetStream::of(main_pb_) : nullptr) why = ns->failure();
 			if (TorrentStream* ts = main_pb_ ? TorrentStream::of(main_pb_) : nullptr) why = ts->failure();
+			if (UsenetStream* us = main_pb_ ? UsenetStream::of(main_pb_) : nullptr) why = us->failure();
 			if (!why.empty()) {
 				fail("The stream stopped (" + why + ")");
 				break;
