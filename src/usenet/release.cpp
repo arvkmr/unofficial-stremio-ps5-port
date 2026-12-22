@@ -1170,7 +1170,8 @@ Exists exists(const std::string& xml, const Request& rq, const std::atomic<bool>
 		}
 		if (there) found++;
 		else if (!sure) return Exists::Unknown;
-		else if (++missing >= 2) return Exists::No;  // open() would refuse it too, or it would stop on the way
+		// Without its first article the video does not open; with two of a dozen gone it would stop on the way.
+		else if (id == ask[0] || ++missing >= 2) return Exists::No;
 	}
 	return found > 0 ? Exists::Yes : Exists::No;
 }

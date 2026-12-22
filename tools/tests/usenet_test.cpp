@@ -194,6 +194,22 @@ static void units() {
 	                        "<segment number=\"99999999\">z</segment><segment number=\"1\">a b\r\nQUIT</segment></segments></file></nzb>", &n) &&
 	          n.files[0].name == "a b.mkv" && n.files[0].segments.size() == 2 && n.files[0].segments[0].id.empty() && n.files[0].segments[1].id == "b@c", "NZB with bad ids");
 	{
+		g_wikidata_url = g_web + "/wikidata";
+		g_cinemeta_base = g_web + "/cinemeta";
+		Meta d;
+		std::string err;
+		// The addon the title is from does not answer: neither that nor one without episodes stands in the way.
+		const double t0 = now_seconds();
+		check(fetch_details("series", "tmdb:1420", "New Girl", "2011", {"http://127.0.0.1:1/meta", g_web + "/no-episodes"}, &d, &err) && d.videos.size() == 2 &&
+		          d.videos[0].id == "tt100:1:1" && now_seconds() - t0 < 1, "a TMDB series gets its episodes without its addon");
+		check(fetch_details("series", "tt5", "x", "", {g_web + "/no-episodes", g_web + "/cinemeta/meta/series/tt100.json"}, &d, &err) && d.videos.size() == 2, "an addon with the episodes is preferred");
+		check(fetch_details("series", "tt5", "x", "", {g_web + "/no-episodes"}, &d, &err) && d.videos.empty() && d.name == "Empty", "details without episodes are better than none");
+		check(!fetch_details("series", "tt5", "x", "", {"http://127.0.0.1:1/meta"}, &d, &err) && !err.empty(), "and none is an error: " + err);
+		check(imdb_id_of("series", "tmdb:7", "The Office", "2001") == "tt201" && imdb_id_of("series", "tmdb:8", "The Office", "").empty() &&
+		          imdb_id_of("series", "tmdb:9", "only one", "") == "tt202" && imdb_id_of("series", "tmdb:10", "Only One", "2024").empty() &&
+		          imdb_id_of("series", "tmdb:1\" x", "Only One", "").empty() && imdb_id_of("series", "tt5", "Only One", "").empty(), "by name only when it is certain");
+	}
+	{
 		json r;
 		std::string err;
 		check(!addon_down(g_web + "/x") && !fetch_json(g_web + "/slow", r, err, 1) && addon_down(g_web + "/x") && !addon_down("http://other/x"), "an addon that does not answer is remembered");

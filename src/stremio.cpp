@@ -465,3 +465,86 @@ std::string language_to_iso639_2(const std::string& code) {
 	const Lang* l = find_lang(code);
 	return l ? l->code3 : lower(trim(code));
 }
+
+// ---------------------------------------------------------------------------
+// Details
+
+std::string g_cinemeta_base = "https://v3-cinemeta.strem.io";
+std::string g_wikidata_url = "https://query.wikidata.org/sparql";
+
+static std::string plain_name(const std::string& s) {
+	std::string out;
+	for (unsigned char c : lower(s))
+		if (isalnum(c) || c >= 0x80) out += char(c);
+	return out;
+}
+
+std::string imdb_id_of(const std::string& type, const std::string& tmdb_id, const std::string& name, const std::string& year) {
+	const std::string number = starts_with(tmdb_id, "tmdb:") ? tmdb_id.substr(5) : "";
+	if (number.empty() || number.size() > 12 || number.find_first_not_of("0123456789") != std::string::npos) return "";
+	static std::mutex m;
+	static std::map<std::string, std::string> known;
+	const std::string key = type + number;
+	{
+		std::lock_guard<std::mutex> lock(m);
+		const auto it = known.find(key);
+		if (it != known.end()) return it->second;
+	}
+	std::string id, err;
+	json j;
+	// Wikidata has both numbers of most titles.
+	const std::string query = "SELECT ?i WHERE { ?x wdt:" + std::string(type == "movie" ? "P4947" : "P4983") + " \"" + number + "\"; wdt:P345 ?i } LIMIT 1";
+	if (fetch_json(g_wikidata_url + "?format=json&query=" + url_encode(query), j, err, 5)) {
+		const json& rows = jobj(jobj(j, "results"), "bindings");
+		if (rows.is_array() && !rows.empty()) id = jstr(jobj(rows[0], "i"), "value");
+	}
+	if (!starts_with(id, "tt")) {
+		// By name, when only one title can be meant.
+		id.clear();
+		if (!name.empty() && fetch_json(g_cinemeta_base + "/catalog/" + type + "/top/search=" + url_encode(name) + ".json", j, err, 8)) {
+			std::vector<std::string> same, same_year;
+			for (const json& t : jobj(j, "metas")) {
+				if (plain_name(jstr(t, "name")) != plain_name(name)) continue;
+				same.push_back(jstr(t, "id"));
+				if (year.size() >= 4 && jstr(t, "releaseInfo").substr(0, 4) == year.substr(0, 4)) same_year.push_back(jstr(t, "id"));
+			}
+			if (same_year.size() == 1) id = same_year[0];
+			else if (same.size() == 1 && year.size() < 4) id = same[0];
+		}
+	}
+	dlog("details: %s %s is %s", type.c_str(), tmdb_id.c_str(), id.empty() ? "not known to IMDb" : id.c_str());
+	if (!id.empty()) {
+		std::lock_guard<std::mutex> lock(m);
+		known[key] = id;
+	}
+	return id;
+}
+
+bool fetch_details(const std::string& type, const std::string& id, const std::string& name, const std::string& year,
+                   const std::vector<std::string>& urls, Meta* out, std::string* err) {
+	std::vector<std::string> order = urls;
+	// An addon that has just let a request time out goes last, and none may hold up the next for long.
+	std::stable_partition(order.begin(), order.end(), [](const std::string& u) { return !addon_down(u); });
+	if (type == "series" || type == "movie") {
+		const std::string tt = imdb_id_of(type, id, name, year);
+		if (!tt.empty()) order.insert(order.begin(), g_cinemeta_base + "/meta/" + type + "/" + tt + ".json");
+	}
+	bool found = false;
+	for (const auto& u : order) {
+		json j;
+		std::string e;
+		if (!fetch_json(u, j, e, &u == &order.back() ? 20 : 8)) {
+			*err = e;
+			continue;
+		}
+		const json& m = jobj(j, "meta");
+		if (!m.is_object() || m.empty()) continue;
+		Meta x = parse_meta(m);
+		const bool whole = type != "series" || !x.videos.empty();
+		if (whole || !found) *out = std::move(x);
+		found = true;
+		if (whole) break;
+	}
+	if (!found && err->empty()) *err = "no addon has details for this";
+	return found;
+}

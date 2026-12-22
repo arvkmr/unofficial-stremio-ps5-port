@@ -335,9 +335,24 @@ class Nntp(socketserver.StreamRequestHandler):
 
 
 class Web(http.server.BaseHTTPRequestHandler):
+    def answer(self, data):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         global busy_until
         name = self.path.strip("/").replace(".nzb", "")
+        if name.startswith("wikidata"):  # knows one series
+            row = [{"i": {"type": "literal", "value": "tt100"}}] if "1420" in name and "P4983" in name else []
+            return self.answer(json.dumps({"results": {"bindings": row}}).encode())
+        if name.startswith("cinemeta/catalog"):
+            return self.answer(json.dumps({"metas": [{"id": "tt200", "name": "The Office", "releaseInfo": "2005-2013"}, {"id": "tt201", "name": "The Office", "releaseInfo": "2001"}, {"id": "tt202", "name": "Only One", "releaseInfo": "1999"}]}).encode())
+        if name.startswith("cinemeta/meta/series/tt100"):
+            return self.answer(json.dumps({"meta": {"id": "tt100", "type": "series", "name": "New Girl", "videos": [{"id": "tt100:1:1", "season": 1, "episode": 1}, {"id": "tt100:1:2", "season": 1, "episode": 2}]}}).encode())
+        if name == "no-episodes":
+            return self.answer(json.dumps({"meta": {"id": "x", "type": "series", "name": "Empty"}}).encode())
         if name == "slow":
             time.sleep(3)
         if name == "busy":  # every connection is taken for a while

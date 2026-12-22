@@ -139,6 +139,16 @@ ApiResult link_read(const std::string& code);
 bool fetch_addon(const std::string& url, Addon& out, std::string& err, const std::atomic<bool>* cancel = nullptr);
 
 // GET an addon resource as JSON.
+// The details of a title: from the first of `urls` that has them, and for a series that has its episodes. A title known
+// by its TMDB number ("tmdb:1420", from a TMDB addon) is looked up in Cinemeta first: that works when the addon does
+// not, and gives the ids the stream addons understand.
+struct Meta;
+bool fetch_details(const std::string& type, const std::string& id, const std::string& name, const std::string& year,
+                   const std::vector<std::string>& urls, Meta* out, std::string* err);
+// The IMDb id for a "tmdb:" one, or "".
+std::string imdb_id_of(const std::string& type, const std::string& tmdb_id, const std::string& name, const std::string& year);
+extern std::string g_cinemeta_base, g_wikidata_url;  // changed by the tests
+
 // Whether the address's host let a request time out, or could not be found, in the last five minutes.
 bool addon_down(const std::string& url);
 bool fetch_json(const std::string& url, json& out, std::string& err, long timeout_s = 20,

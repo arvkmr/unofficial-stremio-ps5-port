@@ -322,30 +322,11 @@ void Session::open_title(const Title &t, const std::string &streams_video)
         ::Meta meta;
         std::string error;
     };
+    const std::string type = it.type, id = it.id, name = it.name, year = it.release_info;
     bg_now<Res>(
-        [urls]() {
+        [urls, type, id, name, year]() {
             Res r;
-            // An addon that has just let a request time out goes last, and none may hold up the next for long.
-            std::vector<std::string> order = urls;
-            std::stable_partition(order.begin(), order.end(), [](const std::string &u) { return !addon_down(u); });
-            for (const auto &u : order)
-            {
-                json j;
-                std::string err;
-                if (!fetch_json(u, j, err, &u == &order.back() ? 20 : 8))
-                {
-                    r.error = err;
-                    continue;
-                }
-                const json &m = jobj(j, "meta");
-                if (!m.is_object())
-                    continue;
-                r.meta = parse_meta(m);
-                r.ok = true;
-                break;
-            }
-            if (urls.empty())
-                r.error = "no addon has details for this";
+            r.ok = fetch_details(type, id, name, year, urls, &r.meta, &r.error);
             return r;
         },
         [this, gen](Res &r) {
@@ -354,6 +335,22 @@ void Session::open_title(const Title &t, const std::string &streams_video)
             if (!r.ok)
             {
                 detail.episodes_status = "Could not load the details: " + r.error;
+                if (d_item_.type == "series")
+                {
+                    // Without its episodes nothing can be asked for: the addons would answer for the show as a whole,
+                    // with any episode. Only the one Continue Watching knows.
+                    detail.episodes_status = "Could not load the episodes: " + r.error + ". Go back and open it again to retry.";
+                    if (!want_streams_video_.empty() && want_streams_video_ != d_item_.id)
+                    {
+                        detail_load_streams(want_streams_video_, "Streams");
+                        ++detail.streams_serial;
+                        want_streams_video_.clear();
+                    }
+                    changed_ |= kDetail;
+                    if (resume_play_)
+                        start_remembered_stream();
+                    return;
+                }
                 // Without details it can still be played as one video.
                 detail.series = false;
                 detail_load_streams(d_item_.id, "Streams");
@@ -498,6 +495,12 @@ void Session::detail_apply_meta()
                 }
         }
         want_streams_video_.clear();
+    }
+    else if (d_item_.type == "series" && m.videos.empty())
+    {
+        detail.series = true;
+        detail.episodes.clear();
+        detail.episodes_status = "None of your addons has a list of this show's episodes.";
     }
     else
     {
@@ -701,7 +704,7 @@ void Session::detail_test(const std::vector<std::size_t> &order)
                 season = v.season;
                 episode = v.episode;
             }
-    for (const std::size_t k : tests_to_start(states, 3))
+    for (const std::size_t k : tests_to_start(states, 5))
     {
         const ::Stream st = d_found_[order[k]];
         if (tested(st) != Tested::no)
