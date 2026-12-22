@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "../small_thread.h"
 #include "nntp.h"
 #include "nzb.h"
 #include "rar.h"
@@ -124,7 +125,7 @@ private:
 
 	mutable std::mutex m_;
 	std::condition_variable cv_;
-	std::vector<std::thread> threads_;
+	std::vector<SmallThread> threads_;
 	std::vector<Server> servers_;
 	std::vector<Live> live_;
 	bool stop_ = false;

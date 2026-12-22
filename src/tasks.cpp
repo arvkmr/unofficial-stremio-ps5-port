@@ -1,5 +1,6 @@
 #include "tasks.h"
 
+#include "small_thread.h"
 #include "util.h"
 
 #include <chrono>
@@ -36,10 +37,10 @@ void Tasks::run(std::function<void()> work) {
 		work_.push_back(std::move(work));
 		if (most_ > 0 && int(work_.size()) > idle_ && alive_ < most_) {
 			try {
-				std::thread([this] { demand_loop(); }).detach();
+				SmallThread([this] { demand_loop(); }).detach();
 				alive_++;
 			} catch (const std::system_error& e) {
-				dlog("tasks: no thread beyond %d: %s", alive_, e.what());
+				dlog("tasks: no thread beyond %d (%d in the app): %s", alive_, threads_running(), e.what());
 				if (alive_ == 0) {  // nobody here to do it: the others will
 					work = std::move(work_.back());
 					work_.pop_back();

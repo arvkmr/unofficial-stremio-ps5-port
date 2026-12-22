@@ -11,6 +11,9 @@ using json = nlohmann::json;
 // Logging goes to stdout and to <data dir>/log.txt (opened by log_open), with the UTC time;
 // the logs of the five sessions before it are kept beside it, as log.txt.1 (the newest) to log.txt.5.
 void log_open(const std::string& path);
+// From here on a crash writes what and where to the log before the app ends.
+void log_crashes();
+int threads_running();  // -1 where it is not known
 void dlog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 
 // Strings

@@ -621,7 +621,7 @@ bool Release::open(const std::string& xml, const Request& rq, const std::atomic<
 			try {
 				threads_.emplace_back([this, s, i] { worker(int(s), i == 0); });
 			} catch (const std::system_error& e) {
-				dlog("usenet: no thread for connection %d of server %zu: %s", i + 1, s + 1, e.what());
+				dlog("usenet: no thread for connection %d of server %zu (%d in the app): %s", i + 1, s + 1, threads_running(), e.what());
 				if (i > 0) break;  // fewer will do
 				if (s == 0) {
 					*error = "the console has no threads left for it; close Stremio and open it again";

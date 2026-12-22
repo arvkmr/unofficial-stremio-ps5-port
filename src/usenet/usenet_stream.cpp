@@ -12,6 +12,7 @@ extern "C" {
 
 #include "../http.h"
 #include "../util.h"
+#include "../small_thread.h"
 #include "release.h"
 
 namespace {
@@ -39,7 +40,7 @@ void let_go(std::shared_ptr<usenet::Release> r) {
 	if (!r) return;
 	r->stop();
 	try {
-		std::thread([r]() mutable { r.reset(); }).detach();
+		SmallThread([r]() mutable { r.reset(); }).detach();
 	} catch (const std::system_error&) {
 		// No thread to be had: it ends here, a little slower.
 	}

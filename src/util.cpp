@@ -10,13 +10,24 @@
 #include <cstring>
 #include <ctime>
 #include <mutex>
+#include <cstdlib>
+#include <exception>
+
+#include <fcntl.h>
+#include <signal.h>
+#include <unistd.h>
+#ifdef PLATFORM_PS5
+#include <ucontext.h>
+#endif
 
 #ifdef PLATFORM_PS5
 extern "C" int sceKernelDebugOutText(int channel, const char* text);
+extern "C" int app_threads(void);
 #endif
 
 static FILE* g_log = nullptr;
 static std::mutex g_log_mutex;
+static int g_crash_fd = -1;
 
 void log_open(const std::string& path) {
 	std::lock_guard<std::mutex> lock(g_log_mutex);
@@ -28,6 +39,75 @@ void log_open(const std::string& path) {
 	for (int i = kKept - 1; i >= 1; i--) rename((path + "." + std::to_string(i)).c_str(), (path + "." + std::to_string(i + 1)).c_str());
 	rename(path.c_str(), (path + ".1").c_str());
 	g_log = fopen(path.c_str(), "w");
+	if (g_crash_fd >= 0) close(g_crash_fd);
+	g_crash_fd = ::open(path.c_str(), O_WRONLY | O_APPEND);
+}
+
+int threads_running() {
+#ifdef PLATFORM_PS5
+	return app_threads();
+#else
+	return -1;
+#endif
+}
+
+// Straight to the file: whoever crashed may hold the log's lock.
+static void crash_line(const char* fmt, ...) {
+	char b[256];
+	va_list ap;
+	va_start(ap, fmt);
+	int n = vsnprintf(b, sizeof(b) - 1, fmt, ap);
+	va_end(ap);
+	if (n < 0) return;
+	n = n > int(sizeof(b)) - 2 ? int(sizeof(b)) - 2 : n;
+	b[n++] = '\n';
+	if (g_crash_fd >= 0 && write(g_crash_fd, b, size_t(n)) < 0) return;
+}
+
+// Addresses are given from log_crashes(), to be looked up in the ELF file of the build.
+static void on_crash(int sig, siginfo_t* si, void* context) {
+	signal(sig, SIG_DFL);  // and the console's own report follows
+	const long here = reinterpret_cast<long>(&log_crashes);
+	crash_line("CRASH signal %d, address %p, %d threads", sig, si ? si->si_addr : nullptr, threads_running());
+#ifdef PLATFORM_PS5
+	const auto* m = &static_cast<ucontext_t*>(context)->uc_mcontext;
+	crash_line("CRASH at log_crashes%+ld", long(m->mc_rip) - here);
+	const long* sp = reinterpret_cast<const long*>(m->mc_rsp);
+	for (int i = 0, n = 0; sp && i < 256 && n < 24; i++) {
+		const long d = sp[i] - here;
+		if (d > -(64l << 20) && d < (64l << 20)) {
+			crash_line("CRASH from log_crashes%+ld", d);
+			n++;
+		}
+	}
+#else
+	(void)context;
+	(void)here;
+#endif
+}
+
+static void on_terminate() {
+	const char* what = "no exception";
+	std::string text;
+	try {
+		if (std::current_exception()) std::rethrow_exception(std::current_exception());
+	} catch (const std::exception& e) {
+		text = e.what();
+		what = text.c_str();
+	} catch (...) {
+		what = "unknown exception";
+	}
+	crash_line("CRASH unhandled: %s, %d threads", what, threads_running());
+	abort();
+}
+
+void log_crashes() {
+	std::set_terminate(on_terminate);
+	struct sigaction a;
+	memset(&a, 0, sizeof(a));
+	a.sa_sigaction = on_crash;
+	a.sa_flags = SA_SIGINFO;
+	for (int s : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) sigaction(s, &a, nullptr);
 }
 
 void dlog(const char* fmt, ...) {

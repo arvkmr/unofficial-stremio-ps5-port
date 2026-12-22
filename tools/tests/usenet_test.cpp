@@ -14,6 +14,9 @@ extern "C" {
 
 #include "debrid.h"
 #include "http.h"
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "tasks.h"
 #include "stream_json.hpp"
 #include "stremio.h"
@@ -139,7 +142,28 @@ static void tasks() {
 	g_tasks.stop();
 }
 
+static void crash_log() {
+	char dir[] = "/tmp/crashXXXXXX";
+	const std::string log = std::string(mkdtemp(dir)) + "/log.txt";
+	for (int kind = 0; kind < 2; kind++) {
+		const pid_t p = fork();
+		if (p == 0) {
+			log_open(log);
+			log_crashes();
+			if (kind == 0) raise(SIGSEGV);
+			[]() noexcept { throw std::runtime_error("the reason"); }();
+			_exit(0);
+		}
+		int st = 0;
+		waitpid(p, &st, 0);
+		std::string t;
+		read_file(log, t);
+		check(WIFSIGNALED(st) && t.find(kind ? "CRASH unhandled: the reason" : "CRASH signal 11") != std::string::npos, "a crash is in the log");
+	}
+}
+
 static void units() {
+	crash_log();
 	{
 		char dir[] = "/tmp/logtestXXXXXX";
 		const std::string log = std::string(mkdtemp(dir)) + "/log.txt";
