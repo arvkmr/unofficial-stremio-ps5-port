@@ -260,6 +260,7 @@ void Session::play_stream(const ::Stream &st, bool transcode)
     launch.torrent = torrent;
     launch.hash = st.info_hash;
     launch_open = true;
+    detail_test_stop(); // the connections and threads are for the video now
     cue(hui::audio::Cue::launch);
     watching = true;
     playing = PlayerState();
@@ -449,6 +450,8 @@ void Session::play_stream(const ::Stream &st, bool transcode)
             }
             if (!r.error.empty())
             {
+                if (s.usenet() && r.error.find("no longer on Usenet") != std::string::npos)
+                    d_tested_[s.nzb_url] = Tested::gone;
                 watch_stop(false);
                 if (r.error != "cancelled")
                     say(r.error, 8.0, true);
@@ -978,6 +981,8 @@ void Session::watch_stop(bool ended)
     changed_ |= kDetail;
     refresh_board();
     refresh_library();
+    if (d_open_ && !autoplay_pending_ && !d_sources_.empty())
+        detail_refresh_streams(); // what was found out about the streams, and the tests go on
 }
 
 void Session::watch_save_progress(bool final, bool force_finished)

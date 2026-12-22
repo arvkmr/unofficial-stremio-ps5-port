@@ -23,6 +23,10 @@ public:
 	// Returns the address to play, or "" with *error ("cancelled" when *cancel was set).
 	static std::string open(const std::string& nzb_url, const std::vector<std::string>& servers, int season, int episode,
 	                        const std::vector<std::string>& must_include, const std::atomic<bool>* cancel, std::string* error);
+	// Whether the providers have it, without opening it. *stop is set when the indexer will not give more NZBs.
+	enum class There { Yes, No, Unknown };
+	static There exists(const std::string& nzb_url, const std::vector<std::string>& servers, int season, int episode,
+	                    const std::atomic<bool>* cancel, bool* stop);
 	// An opened address that will not be played after all.
 	static void discard(const std::string& url);
 

@@ -436,6 +436,14 @@ int main(int argc, char **argv)
                              {"TMDB Collections", 0, false}, {"Comet", 12, false}, {"BT4G", 0, false}};
             for (std::size_t i = 0; i < c.streams.size(); ++i)
                 c.streams[i].id = static_cast<int>(i);
+            using Test = sx::Stream::Test;
+            const struct { const char *source; Test test; } marks[] = {{"NZBgeek", Test::there}, {"Easynews", Test::none}, {"NZBgeek", Test::testing}, {"Easynews", Test::none}, {"NZBgeek", Test::none}};
+            for (std::size_t i = 0; i < 5 && i < c.streams.size(); ++i)
+            {
+                c.streams[i].source = marks[i].source;
+                c.streams[i].test = marks[i].test;
+            }
+            c.stream_note = "4 removed";
             sx::Detail page(env);
             page.set_content(&c);
             page.enter();

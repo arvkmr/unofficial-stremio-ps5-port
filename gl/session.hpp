@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include "stream_tests.hpp"
 #include "art.hpp"
 #include "content.hpp"
 #include "ime.hpp"
@@ -505,6 +506,13 @@ class Session
         int count = 0;
     };
     std::vector<StreamSource> d_sources_; // the addons asked, in the account's order
+    // Usenet releases asked for at the provider (stream_tests.hpp), by the address of their NZB, for this run of the app.
+    std::map<std::string, Tested> d_tested_;
+    std::shared_ptr<std::atomic<bool>> d_test_cancel_;
+    bool d_test_off_ = false; // the indexer's limit is reached
+    Tested tested(const ::Stream &st) const;
+    void detail_test(const std::vector<std::size_t> &order);
+    void detail_test_stop();
     int d_tab_ = 0;                       // 0 all, else 1 + an index into d_sources_
     int d_gen_ = 0, d_pending_ = 0, d_answered_ = 0, d_meta_gen_ = 0;
     bool d_open_ = false;

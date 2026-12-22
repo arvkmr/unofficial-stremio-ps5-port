@@ -119,6 +119,13 @@ struct Stream
     std::string tags;       // "HDR10  ·  Dolby Atmos"
     std::string size;       // "18.4 GB"
     std::string seeds;      // "142 seeds", empty for direct links
+    std::string source;     // which indexer a Usenet stream is from: "NZBgeek", "Easynews"
+    enum class Test
+    {
+        none,
+        testing,
+        there,
+    } test = Test::none;    // whether the Usenet provider has it
     int id = -1;            // the same stream keeps its id when others arrive around it
 };
 
@@ -142,6 +149,7 @@ struct DetailContent
     std::vector<Stream> streams; // those of the open tab
     std::vector<StreamTab> stream_tabs; // empty with a single addon
     int stream_tab = 0;
+    std::string stream_note; // "4 not on Usenet any more", beside their number
     std::string stream_heading; // "Streams", or the episode they are for
     // What the lists say while they are empty: "Loading streams...", "No streams found".
     std::string episodes_status;

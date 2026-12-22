@@ -52,6 +52,7 @@ class Detail
     float stream_view_h() const;
     float tab_width(int index) const;
     void draw_tabs(hui::gfx::DrawList &list) const;
+    void draw_source(hui::gfx::DrawList &list, const Stream &s, float right, float cy) const;
     void draw_info(hui::gfx::DrawList &list) const;
     void draw_episodes(hui::gfx::DrawList &list) const;
     void draw_streams(hui::gfx::DrawList &list) const;

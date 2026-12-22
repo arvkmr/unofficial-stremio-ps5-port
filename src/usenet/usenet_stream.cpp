@@ -5,6 +5,7 @@ extern "C" {
 #include <libavformat/avio.h>
 }
 
+#include <deque>
 #include <map>
 #include <mutex>
 #include <system_error>
@@ -46,6 +47,55 @@ void let_go(std::shared_ptr<usenet::Release> r) {
 	}
 }
 
+// The NZBs of the last few releases tested: playing one does not ask the indexer again, which counts downloads.
+std::mutex g_nzb_m;
+std::deque<std::pair<std::string, std::string>> g_nzbs;
+
+bool fetch_nzb(const std::string& nzb_url, const std::atomic<bool>* cancel, std::string* nzb, std::string* error) {
+	{
+		std::lock_guard<std::mutex> lock(g_nzb_m);
+		for (const auto& k : g_nzbs)
+			if (k.first == nzb_url) {
+				*nzb = k.second;
+				return true;
+			}
+	}
+	// The address has the indexer's key in it, so it is never logged.
+	HttpRequest q;
+	q.url = nzb_url;
+	q.timeout_s = 60;
+	q.cancel = cancel;
+	const HttpResponse h = http_request(q);
+	if (cancel && *cancel) {
+		*error = "cancelled";
+		return false;
+	}
+	if (!h.ok()) {
+		dlog("usenet: the NZB: HTTP %ld", h.status);
+		*error = h.status == 0    ? "the indexer could not be reached"
+		         : h.status == 429 ? "the indexer's download limit is reached"
+		                           : "the indexer refused the NZB (HTTP " + std::to_string(h.status) + ")";
+		return false;
+	}
+	if (h.body.find("<nzb") == std::string::npos && h.body.find("<error") != std::string::npos) {
+		// Newznab: <error code="500" description="Request limit reached"/>
+		const size_t d = h.body.find("description=\"");
+		const size_t e = d == std::string::npos ? d : h.body.find('"', d + 13);
+		*error = "the indexer says: " + (e == std::string::npos ? std::string("error") : h.body.substr(d + 13, std::min<size_t>(e - d - 13, 120)));
+		return false;
+	}
+	*nzb = h.body;
+	std::lock_guard<std::mutex> lock(g_nzb_m);
+	g_nzbs.emplace_back(nzb_url, h.body);
+	size_t held = 0;
+	for (const auto& k : g_nzbs) held += k.second.size();
+	while (g_nzbs.size() > 1 && (g_nzbs.size() > 6 || held > (48u << 20))) {
+		held -= g_nzbs.front().second.size();
+		g_nzbs.pop_front();
+	}
+	return true;
+}
+
 }  // namespace
 
 std::string UsenetStream::open(const std::string& nzb_url, const std::vector<std::string>& servers, int season, int episode,
@@ -62,32 +112,10 @@ std::string UsenetStream::open(const std::string& nzb_url, const std::vector<std
 	rq.season = season;
 	rq.episode = episode;
 	rq.must_include = must_include;
-	// The address has the indexer's key in it, so it is never logged.
-	HttpRequest q;
-	q.url = nzb_url;
-	q.timeout_s = 60;
-	q.cancel = cancel;
-	const HttpResponse h = http_request(q);
-	if (cancel && *cancel) {
-		*error = "cancelled";
-		return "";
-	}
-	if (!h.ok()) {
-		dlog("usenet: the NZB: HTTP %ld", h.status);
-		*error = h.status == 0    ? "the indexer could not be reached"
-		         : h.status == 429 ? "the indexer's download limit is reached"
-		                           : "the indexer refused the NZB (HTTP " + std::to_string(h.status) + ")";
-		return "";
-	}
-	if (h.body.find("<nzb") == std::string::npos && h.body.find("<error") != std::string::npos) {
-		// Newznab: <error code="500" description="Request limit reached"/>
-		const size_t d = h.body.find("description=\"");
-		const size_t e = d == std::string::npos ? d : h.body.find('"', d + 13);
-		*error = "the indexer says: " + (e == std::string::npos ? std::string("error") : h.body.substr(d + 13, std::min<size_t>(e - d - 13, 120)));
-		return "";
-	}
+	std::string nzb;
+	if (!fetch_nzb(nzb_url, cancel, &nzb, error)) return "";
 	auto r = std::make_shared<usenet::Release>();
-	if (!r->open(h.body, rq, cancel, error)) {
+	if (!r->open(nzb, rq, cancel, error)) {
 		dlog("usenet: %s", error->c_str());
 		let_go(r);
 		return "";
@@ -96,6 +124,26 @@ std::string UsenetStream::open(const std::string& nzb_url, const std::vector<std
 	const std::string url = "usenet://" + std::to_string(++g_serial);
 	g_open[url] = r;
 	return url;
+}
+
+UsenetStream::There UsenetStream::exists(const std::string& nzb_url, const std::vector<std::string>& servers, int season, int episode,
+                                         const std::atomic<bool>* cancel, bool* stop) {
+	usenet::Request rq;
+	for (const std::string& s : servers) {
+		usenet::Server v;
+		if (usenet::parse_server(s, &v)) rq.servers.push_back(v);
+	}
+	rq.season = season;
+	rq.episode = episode;
+	std::string nzb, error;
+	if (rq.servers.empty()) return There::Unknown;
+	if (!fetch_nzb(nzb_url, cancel, &nzb, &error)) {
+		*stop = error.find("limit") != std::string::npos;
+		if (error != "cancelled") dlog("usenet: testing: %s", error.c_str());
+		return There::Unknown;
+	}
+	const usenet::Exists e = usenet::exists(nzb, rq, cancel);
+	return e == usenet::Exists::Yes ? There::Yes : e == usenet::Exists::No ? There::No : There::Unknown;
 }
 
 void UsenetStream::discard(const std::string& url) {

@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <regex>
 #include <system_error>
 
@@ -1120,6 +1121,58 @@ bool Release::check_health(std::string* error) {
 		return false;
 	}
 	return true;
+}
+
+// ---------------------------------------------------------------------------
+
+Exists exists(const std::string& xml, const Request& rq, const std::atomic<bool>* cancel) {
+	Nzb nzb;
+	if (!parse_nzb(xml, &nzb)) return Exists::Unknown;
+	// The files that matter: not the par2 and the like, and of a season the episode.
+	std::vector<const NzbFile*> all, wanted;
+	for (const NzbFile& f : nzb.files) {
+		std::string base;
+		int volume;
+		if (classify(f.name, &base, &volume) == Kind::Junk || is_sample(f.name)) continue;
+		all.push_back(&f);
+		if (rq.episode >= 0 && rq.season >= 0 && names_episode(f.name, rq.season, rq.episode)) wanted.push_back(&f);
+	}
+	if (wanted.empty()) wanted = all;
+	if (wanted.empty()) return Exists::Unknown;
+	const NzbFile* biggest = *std::max_element(wanted.begin(), wanted.end(), [](const NzbFile* a, const NzbFile* b) { return a->bytes < b->bytes; });
+	std::vector<const std::string*> pieces;
+	for (const NzbFile* f : wanted)
+		for (const NzbSegment& g : f->segments) pieces.push_back(&g.id);
+	std::vector<const std::string*> ask = {&biggest->segments.front().id};
+	const size_t n = std::min<size_t>(11, pieces.size());
+	for (size_t i = 0; i < n; i++) ask.push_back(pieces[(2 * i + 1) * pieces.size() / (2 * n)]);
+
+	std::vector<std::unique_ptr<Connection>> conn(std::min<size_t>(rq.servers.size(), 8));
+	std::vector<bool> dead(conn.size(), false);
+	int missing = 0, found = 0;
+	for (const std::string* id : ask) {
+		bool there = false, sure = true;
+		for (size_t s = 0; s < conn.size() && !there && !id->empty(); s++) {
+			if (dead[s]) {
+				sure = false;
+				continue;
+			}
+			if (!conn[s]) conn[s] = std::make_unique<Connection>(rq.servers[s], [cancel] { return cancel && cancel->load(); });
+			Nntp r = conn[s]->is_open() ? Nntp::Ok : conn[s]->open();
+			if (r == Nntp::Ok) r = conn[s]->exists(*id);
+			if (r == Nntp::Stopped) return Exists::Unknown;
+			there = r == Nntp::Ok;
+			if (!there && r != Nntp::NotFound) {
+				dead[s] = true;
+				sure = false;
+				dlog("usenet: testing: server %zu: %s", s + 1, conn[s]->error().c_str());
+			}
+		}
+		if (there) found++;
+		else if (!sure) return Exists::Unknown;
+		else if (++missing >= 2) return Exists::No;  // open() would refuse it too, or it would stop on the way
+	}
+	return found > 0 ? Exists::Yes : Exists::No;
 }
 
 }  // namespace usenet

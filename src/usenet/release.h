@@ -162,6 +162,10 @@ private:
 	double speed_at_ = 0;
 };
 
+// Whether the providers have a release, by asking for a dozen of its articles over one connection (a second or two).
+enum class Exists { Yes, No, Unknown };
+Exists exists(const std::string& nzb, const Request& request, const std::atomic<bool>* cancel);
+
 // Is it the episode asked for? By the usual forms: S01E02, 1x02.
 bool names_episode(const std::string& name, int season, int episode);
 

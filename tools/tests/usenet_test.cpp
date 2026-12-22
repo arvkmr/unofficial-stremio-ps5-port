@@ -19,6 +19,7 @@ extern "C" {
 #include <unistd.h>
 #include "tasks.h"
 #include "stream_json.hpp"
+#include "stream_tests.hpp"
 #include "stremio.h"
 #include "usenet/nntp.h"
 #include "usenet/nzb.h"
@@ -262,6 +263,30 @@ int main(int argc, char** argv) {
 	refuses("half", "no longer on Usenet");
 	refuses("limit", "Request limit reached");
 	refuses("nothing", "HTTP 404");
+	{
+		using There = UsenetStream::There;
+		const auto ask = [](const std::string& r, bool* stop, const std::vector<std::string>& servers = g_servers, int s = -1, int e = -1) {
+			std::atomic<bool> cancel{false};
+			const double t0 = now_seconds();
+			const There t = UsenetStream::exists(g_web + "/" + r + ".nzb", servers, s, e, &cancel, stop);
+			printf("      %s: %s in %.2f s\n", r.c_str(), t == There::Yes ? "there" : t == There::No ? "gone" : "unknown", now_seconds() - t0);
+			return t;
+		};
+		bool stop = false;
+		check(ask("plain", &stop) == There::Yes && ask("rar5", &stop) == There::Yes && ask("holes", &stop) == There::Yes && ask("real-p", &stop) != There::No, "releases that exist");
+		check(ask("pack", &stop, g_servers, 1, 2) == There::Yes, "an episode that exists");
+		check(ask("dead", &stop) == There::No && ask("dead-names", &stop) == There::No && ask("half", &stop) == There::No, "releases that are gone");
+		check(ask("dead", &stop, {g_servers[0], backup}) == There::Yes, "gone from one provider, on the other");
+		check(ask("plain", &stop, {"nntps://me:wrong@localhost:" + std::to_string(nntp)}) == There::Unknown && ask("dead", &stop, {"nntp://127.0.0.1:1"}) == There::Unknown &&
+		          ask("nothing", &stop) == There::Unknown && !stop, "no answer is not gone");
+		check(ask("limit", &stop) == There::Unknown && stop, "the indexer's limit ends the tests");
+		using sx::Tested;
+		using V = std::vector<std::size_t>;
+		const Tested no = Tested::no, there = Tested::there, gone = Tested::gone, easy = Tested::not_needed, busy = Tested::testing, unknown = Tested::unknown;
+		check(sx::tests_to_start({no, no, easy, no, no}, 3) == V{0, 1, 3} && sx::tests_to_start({gone, busy, no, no, no}, 3) == V{2, 3} &&
+		          sx::tests_to_start({gone, there, no}, 3).empty() && sx::tests_to_start({no, there, no}, 3) == V{0} && sx::tests_to_start({unknown, gone, no}, 3) == V{2} &&
+		          sx::tests_to_start({easy, easy}, 3).empty(), "the best are tested until one is there");
+	}
 	}
 	if (runs("connections")) {
 	g_servers = {main_server, backup};

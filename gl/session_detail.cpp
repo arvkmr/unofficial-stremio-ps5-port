@@ -2,6 +2,7 @@
 // streams the addons offer for a film or an episode.
 
 #include "session.hpp"
+#include "usenet/usenet_stream.h"
 
 #include <algorithm>
 #include <cctype>
@@ -142,6 +143,21 @@ std::string tags_of(const ::Stream &st)
     return join(out, "  \xC2\xB7  ");
 }
 
+// Which indexer a Usenet stream comes from. AIOStreams names it in the description, with Easynews as a plain link.
+std::string source_of(const ::Stream &st)
+{
+    if (!st.info_hash.empty())
+        return "";
+    if (st.usenet() && lower(st.nzb_url).find("nzbgeek") != std::string::npos)
+        return "NZBgeek";
+    const std::string s = lower(st.name + "\n" + st.description);
+    if (s.find("easynews") != std::string::npos)
+        return "Easynews";
+    if (s.find("nzbgeek") != std::string::npos)
+        return "NZBgeek";
+    return st.usenet() ? "Usenet" : "";
+}
+
 Stream view_of(const ::Stream &st)
 {
     Stream v;
@@ -155,13 +171,12 @@ Stream view_of(const ::Stream &st)
         v.detail = first_line(st.name);
     v.tags = tags_of(st);
     v.size = size_of(st.description);
+    v.source = source_of(st);
     const int seeds = seeds_of(st.description);
     if (seeds >= 0)
         v.seeds = std::to_string(seeds) + (seeds == 1 ? " seed" : " seeds");
     else if (!st.info_hash.empty())
         v.seeds = "torrent";
-    else if (st.usenet())
-        v.seeds = "Usenet";
     return v;
 }
 
@@ -387,6 +402,7 @@ void Session::close_detail()
     ++d_gen_;
     ++d_meta_gen_;
     d_open_ = false;
+    detail_test_stop();
 }
 
 void Session::detail_fill_title()
@@ -564,6 +580,7 @@ void Session::detail_pick_episode(int index)
 void Session::detail_load_streams(const std::string &video_id, const std::string &heading)
 {
     const int gen = ++d_gen_;
+    detail_test_stop();
     d_video_id_ = video_id;
     d_stream_heading_ = heading;
     d_found_.clear();
@@ -651,6 +668,71 @@ void Session::detail_load_streams(const std::string &video_id, const std::string
     changed_ |= kDetail;
 }
 
+Tested Session::tested(const ::Stream &st) const
+{
+    if (!st.usenet() || source_of(st) == "Easynews")
+        return Tested::not_needed;
+    const auto it = d_tested_.find(st.nzb_url);
+    return it == d_tested_.end() ? Tested::no : it->second;
+}
+
+void Session::detail_test_stop()
+{
+    if (d_test_cancel_)
+        *d_test_cancel_ = true;
+    d_test_cancel_.reset();
+    for (auto it = d_tested_.begin(); it != d_tested_.end();)
+        it = it->second == Tested::testing ? d_tested_.erase(it) : std::next(it);
+}
+
+// Asks the provider about the best Usenet releases, until one is there.
+void Session::detail_test(const std::vector<std::size_t> &order)
+{
+    if (!d_open_ || watching || launch_open || d_test_off_ || autoplay_pending_)
+        return;
+    std::vector<Tested> states;
+    for (const std::size_t i : order)
+        states.push_back(tested(d_found_[i]));
+    int season = -1, episode = -1;
+    if (detail.series)
+        for (const auto &v : d_meta_.videos)
+            if (v.id == d_video_id_)
+            {
+                season = v.season;
+                episode = v.episode;
+            }
+    for (const std::size_t k : tests_to_start(states, 3))
+    {
+        const ::Stream st = d_found_[order[k]];
+        if (tested(st) != Tested::no)
+            continue; // the same NZB, listed twice
+        d_tested_[st.nzb_url] = Tested::testing;
+        if (!d_test_cancel_)
+            d_test_cancel_ = std::make_shared<std::atomic<bool>>(false);
+        const auto cancel = d_test_cancel_;
+        struct Res
+        {
+            UsenetStream::There there = UsenetStream::There::Unknown;
+            bool stop = false;
+        };
+        bg_now<Res>(
+            [st, season, episode, cancel]() {
+                Res r;
+                r.there = UsenetStream::exists(st.nzb_url, st.nzb_servers, season, episode, cancel.get(), &r.stop);
+                return r;
+            },
+            [this, st, cancel](Res &r) {
+                if (*cancel)
+                    return;
+                const bool yes = r.there == UsenetStream::There::Yes, no = r.there == UsenetStream::There::No;
+                d_tested_[st.nzb_url] = yes ? Tested::there : no ? Tested::gone : Tested::unknown;
+                d_test_off_ = d_test_off_ || r.stop;
+                dlog("usenet: tested %s: %s", st.filename.c_str(), yes ? "there" : no ? "gone" : "no answer");
+                detail_refresh_streams();
+            });
+    }
+}
+
 void Session::detail_change_tab(int delta)
 {
     const int tabs = static_cast<int>(detail.stream_tabs.size());
@@ -681,6 +763,20 @@ void Session::detail_refresh_streams()
             return ra < rb;
         return seeds_of(d_found_[a].description) > seeds_of(d_found_[b].description);
     });
+    detail_test(order);
+    // Those the provider does not have leave the list.
+    std::vector<int> gone(d_sources_.size() + 1, 0);
+    order.erase(std::remove_if(order.begin(), order.end(), [&](std::size_t i) {
+        if (tested(d_found_[i]) != Tested::gone)
+            return false;
+        ++gone[0];
+        ++gone[static_cast<std::size_t>(d_found_from_[i]) + 1];
+        return true;
+    }), order.end());
+    for (std::size_t i = 0; i < detail.stream_tabs.size(); ++i)
+        detail.stream_tabs[i].count -= gone[i];
+    const int gone_here = gone[static_cast<std::size_t>(d_tab_)];
+    detail.stream_note = gone_here ? std::to_string(gone_here) + " removed" : "";
     d_streams_.clear();
     detail.streams.clear();
     for (std::size_t i : order)
@@ -690,6 +786,8 @@ void Session::detail_refresh_streams()
         d_streams_.push_back(d_found_[i]);
         detail.streams.push_back(view_of(d_found_[i]));
         detail.streams.back().id = static_cast<int>(i);
+        const Tested t = tested(d_found_[i]);
+        detail.streams.back().test = t == Tested::testing ? Stream::Test::testing : t == Tested::there ? Stream::Test::there : Stream::Test::none;
     }
     // The next episode: a stream like the last one once the streams are in
     // (same binge group, else the same addon, else the first).
@@ -721,12 +819,15 @@ void Session::detail_refresh_streams()
     {
         const StreamSource &s = d_sources_[static_cast<std::size_t>(d_tab_ - 1)];
         detail.streams_status = !s.answered        ? "Waiting for " + s.name + " to answer..."
+                                : gone_here        ? "Your Usenet provider has none of the releases " + s.name + " found: they have been taken down."
                                 : !s.error.empty() ? s.name + " did not answer: " + s.error
                                                    : s.name + " has no streams for this.";
     }
     else if (d_answered_ < d_pending_)
         detail.streams_status = "Loading streams... (" + std::to_string(d_answered_) + " of " + std::to_string(d_pending_) +
                                 " addons answered)";
+    else if (detail.streams.empty() && gone_here)
+        detail.streams_status = "Your Usenet provider has none of the releases that were found: they have been taken down.";
     else if (detail.streams.empty())
         detail.streams_status = "No streams found. Install a stream addon (for example Torrentio) in your Stremio account.";
     else
