@@ -47,6 +47,7 @@ public:
 
 private:
 	std::string answer_;
+	bool names_ids_ = false;  // its answers name the article asked for
 	Nntp send(const std::string& line);
 	Nntp receive(double deadline);  // more bytes into in_
 	Nntp reply(int* code, std::string* text);

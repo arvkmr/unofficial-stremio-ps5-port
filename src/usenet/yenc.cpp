@@ -59,7 +59,8 @@ bool yenc_decode(const char* raw, size_t n, YencPart* out) {
 			const std::string line(p, size_t(e - p));
 			if (line.compare(0, 8, "=ybegin ") == 0 && !inside) {
 				inside = true;
-				multipart = number(line, "part", 0) > 0;
+				out->number = number(line, "part", 0);
+				multipart = out->number > 0;
 				out->file_size = number(line, "size", -1);
 				field(line, "name", &out->name);
 				out->data.reserve(n);

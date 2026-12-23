@@ -248,6 +248,8 @@ int main(int argc, char** argv) {
 	for (const char* r : {"plain", "plain-odd", "plain-big", "split", "plain-obfuscated", "damaged"}) plays(r);
 	plays("pack", 1, 2);
 	plays("holes", -1, -1, 3);
+	plays("mixed-up");  // now and then the server sends another article than the one asked for
+	plays("misplaced", -1, -1, 2);
 	g_servers = {"nntps://" + account + "localhost:" + std::to_string(nntp) + "/4"};
 	plays("rar4");  // within the account's limit
 	g_servers = {main_server};

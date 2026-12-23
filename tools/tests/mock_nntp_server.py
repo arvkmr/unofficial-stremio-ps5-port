@@ -14,6 +14,7 @@ CERT = sys.argv[4:6] if len(sys.argv) > 5 else None
 USER, PASS, LIMIT = "me@home", "p@ss/w:rd%1", 6
 ART = 100_000
 articles, releases, gone, damaged_once = {}, {}, set(), set()
+mixed_once, mixed_always = {}, {}
 stats = {"logins": 0, "refused": 0, "over_limit": 0, "body": 0, "stat": 0, "peak": 0, "open": 0}
 lock = threading.Lock()
 busy_until = 0
@@ -249,13 +250,17 @@ def build():
             os.makedirs(os.path.join(DIR, r))
             for n, data in vols:
                 open(os.path.join(DIR, r, n), "wb").write(data)
-    for r in ("dead", "holes", "half", "damaged"):
+    for r in ("dead", "holes", "half", "damaged", "mixed-up", "misplaced"):
         post(r, [("Film.mkv", v)])
     mine = lambda r: sorted((m for m in articles if m.startswith(r + ".")), key=lambda m: articles[m][4])
     gone.update(mine("dead") + mine("dead-names"))
     gone.update(mine("holes")[k] for k in (30, 31, 50))
     gone.update(mine("half")[20:])
     damaged_once.update(mine("damaged")[k] for k in (0, 5, 40))
+    m = mine("mixed-up")   # the first time another article comes: with its own id, or under the id asked for
+    mixed_once.update({m[k]: (m[k + 3], k % 2) for k in range(0, len(m) - 3, 4)})
+    m = mine("misplaced")  # always another one
+    mixed_always.update({m[k]: m[k - 20] for k in (30, 45)})
     releases["password"] = releases["plain"].replace(b"<head>", b'<head><meta type="password">x</meta>')
 
 
@@ -313,13 +318,18 @@ class Nntp(socketserver.StreamRequestHandler):
                     if served % 45 == 0:   # a connection that drops in the middle of an article
                         self.wfile.write(b"222 0\r\n=ybegin part=1 li")
                         return
+                    said = mid
+                    if mid in mixed_once:
+                        mid, honest = mixed_once.pop(mid)
+                        said = mid if honest else said
+                    mid = mixed_always.get(mid, mid)
                     piece, name, part, total, begin, size = articles[mid]
                     data = yenc(piece, name, part, total, begin, size)
                     if mid in damaged_once:
                         damaged_once.discard(mid)
                         data = data[:5000] + b"xxxx" + data[5004:]
                     time.sleep(0.005)
-                    self.wfile.write(b"222 0 <x>\r\n" + data + b".\r\n")
+                    self.wfile.write(b"222 0 <%s>\r\n" % said.encode() + data + b".\r\n")
                     self.wfile.flush()
                 elif cmd == "QUIT":
                     say("205 bye")

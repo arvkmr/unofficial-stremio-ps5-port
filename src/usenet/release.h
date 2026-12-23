@@ -60,6 +60,8 @@ private:
 		enum State { Empty, Busy, Ready, Missing } state = Empty;
 		uint32_t absent = 0;  // bit per server that does not have it
 		int bad = 0;          // times it arrived damaged
+		int other = 0;        // times another article came in its place
+		double again_at = 0;  // when to ask again after that
 		int64_t begin = 0;
 		std::shared_ptr<const std::vector<uint8_t>> data;
 		uint64_t used = 0;
@@ -97,7 +99,7 @@ private:
 	bool can_ask(uint32_t absent, int server) const;
 	bool settled(uint32_t absent) const;  // no server left to ask
 	bool pick(int server, Key* key, bool* check, size_t* check_index);
-	void arrived(const Key& key, const std::string& raw, int server);
+	bool arrived(const Key& key, const std::string& raw, int server);
 	void trim_cache();
 	bool stopping(const std::atomic<bool>* abort) const { return stop_ || (abort && *abort) || (cancel_ && *cancel_); }
 
@@ -143,6 +145,7 @@ private:
 	int64_t cached_ = 0;
 	std::set<Key> holes_;
 	std::string failure_;
+	int misplaced_ = 0;  // articles used although they are not the piece they should be
 	int refused_ = 0, unreadable_ = 0, arrived_ = 0;  // articles: not there, not yEnc or damaged, good
 
 	std::map<int, RarBlock> heads_;  // volume -> its first file header

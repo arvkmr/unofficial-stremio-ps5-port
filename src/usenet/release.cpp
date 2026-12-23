@@ -22,6 +22,7 @@ const int64_t kCache = 256ll << 20;  // with what is behind it, for short steps 
 const int kMaxConnections = 7;
 const int kMaxBackup = 2;
 const int kMaxHoles = 8;             // articles nobody has that are played over as zeros, before giving up
+const double kOtherEvery = 10;   // seconds between later requests for an article the server mixes up
 const int kBadTries = 3;             // a damaged article is asked for again this many times
 const double kSpeedLogEvery = 30;
 
@@ -187,7 +188,7 @@ bool Release::pick(int server, Key* key, bool* check, size_t* check_index) {
 	*check = false;
 	const auto take = [&](const Key& k) {
 		Article& a = articles_[k];
-		if (a.state != Article::Empty || !can_ask(a.absent, server)) return false;
+		if (a.state != Article::Empty || !can_ask(a.absent, server) || (a.other >= kBadTries && now_seconds() < a.again_at)) return false;
 		a.state = Article::Busy;
 		*key = k;
 		return true;
@@ -282,7 +283,8 @@ void Release::worker(int server, bool first) {
 			if (check) checks_[index].state = 2;
 			else {
 				lock.unlock();
-				arrived(key, raw, server);
+				const bool right = arrived(key, raw, server);
+				if (!right) conn.close();  // it may be answering earlier requests: a new one does not
 				lock.lock();
 			}
 		} else if (r == Nntp::NotFound) {
@@ -316,11 +318,32 @@ void Release::worker(int server, bool first) {
 	conn.close();
 }
 
-void Release::arrived(const Key& key, const std::string& raw, int server) {  // m_ not held
+// False when it was another article than the one asked for.
+bool Release::arrived(const Key& key, const std::string& raw, int server) {  // m_ not held
 	auto part = std::make_shared<YencPart>();
 	const bool yenc = yenc_decode(raw.data(), raw.size(), part.get());
 	std::lock_guard<std::mutex> lock(m_);
 	Article& a = articles_[key];
+	File& f = files_[size_t(key.first)];
+	// Is it the piece asked for? Whole and undamaged, another one would still put the wrong bytes into the film.
+	bool other = false;
+	if (yenc && part->intact && misplaced_ < 20) {
+		const bool in_place = f.part > 0 && part->begin == key.second * f.part;
+		const bool number_right = part->number == key.second + 1, no_number = part->number <= 0;
+		other = (f.size >= 0 && part->file_size > 0 && part->file_size != f.size) || !(in_place || number_right || (no_number && f.part <= 0));
+	}
+	if (other) {
+		if (a.other < kBadTries) dlog("usenet: asked server %d for article %d of file %d (%lld bytes in pieces of %lld), got piece %lld at %lld of %lld bytes", server + 1, key.second + 1,
+		     key.first, (long long)f.size, (long long)f.part, (long long)part->number, (long long)part->begin, (long long)part->file_size);
+		// A provider was seen to have another article under an id for some minutes, at all its addresses: it is asked
+		// again now and then until the reader gets there. When the place is right only the poster's numbers are wrong.
+		if (++a.other < kBadTries || !(f.part <= 0 || part->begin == key.second * f.part)) {
+			a.again_at = now_seconds() + kOtherEvery;
+			a.state = Article::Empty;
+			return false;
+		}
+		misplaced_++;
+	}
 	if (!yenc || !part->intact) {
 		a.bad++;
 		if (++unreadable_ <= 4) {
@@ -331,21 +354,21 @@ void Release::arrived(const Key& key, const std::string& raw, int server) {  // 
 		}
 		if (a.bad < kBadTries) {
 			a.state = Article::Empty;
-			return;
+			return true;
 		}
 		if (!yenc || part->data.empty()) {  // no copy here is any good
 			a.bad = 0;
 			a.absent |= 1u << server;
 			a.state = settled(a.absent) ? Article::Missing : Article::Empty;
-			return;
+			return true;
 		}
 		dlog("usenet: article %d of file %d is damaged, used as it is", key.second + 1, key.first);
 	}
-	File& f = files_[size_t(key.first)];
-	if (part->file_size > 0) f.size = part->file_size;
+	if (a.other && !other) dlog("usenet: article %d of file %d is right now, at request %d", key.second + 1, key.first, a.other + 1);
+	if (part->file_size > 0 && (!other || f.size < 0)) f.size = part->file_size;
 	if (f.name.empty()) f.name = part->name;
 	arrived_++;
-	if (part->intact) {
+	if (part->intact && !other) {
 		if (key.second > 0 && part->begin > 0 && part->begin % key.second == 0) f.part = part->begin / key.second;
 		else if (key.second == 0) f.part = int64_t(part->data.size());
 	}
@@ -369,6 +392,7 @@ void Release::arrived(const Key& key, const std::string& raw, int server) {  // 
 		speed_bytes_ = 0;
 	}
 	trim_cache();
+	return !other;
 }
 
 void Release::trim_cache() {  // m_ held
@@ -421,7 +445,7 @@ std::shared_ptr<const std::vector<uint8_t>> Release::article(std::unique_lock<st
 			}
 			a.state = Article::Missing;
 		}
-		if (a.state == Article::Missing) break;
+		if (a.state == Article::Missing || (a.state == Article::Empty && a.other >= kBadTries)) break;
 		if (std::find(urgent_.begin(), urgent_.end(), key) == urgent_.end()) {  // also when it came and was dropped again
 			urgent_.push_front(key);
 			asked = true;
@@ -561,19 +585,20 @@ int Release::read_stored(int64_t pos, uint8_t* buf, int n, const std::atomic<boo
 		}
 		if (stopping(abort)) return -1;
 		if (!failure_.empty()) return -1;
-		if (!data) {
-			// Nobody has it. A few gaps show as a moment of broken picture, which beats stopping the film.
-			if (holes_.insert(key).second) dlog("usenet: article %d of file %d is missing (%zu so far)", int(seg) + 1, e->file, holes_.size());
+		if (!data || f.part == part) {
+			// Nobody has it, or it is not where the others say. A few gaps show as a moment of broken picture, which
+			// beats stopping the film.
+			if (holes_.insert(key).second)
+				dlog("usenet: article %d of file %d is %s (%zu so far)", int(seg) + 1, e->file, data ? "out of place" : articles_[key].other ? "another one at the provider" : "missing", holes_.size());
 			if (int(holes_.size()) > kMaxHoles) {
-				failure_ = "parts of this release are no longer on Usenet; try another stream";
+				failure_ = data ? "the release's pieces do not fit together; try another stream" : "parts of this release are no longer on Usenet; try another stream";
 				return -1;
 			}
 			const int64_t k = std::min(left, (seg + 1) * part - off);
 			memset(buf, 0, size_t(k));
 			return int(k);
 		}
-		if (f.part == part) break;  // the article is not where the others say
-		window_at_ = -1;            // the size of the pieces was corrected: work the place out again
+		window_at_ = -1;  // the size of the pieces was corrected: work the place out again
 	}
 	failure_ = "the release's pieces do not fit together";
 	return -1;

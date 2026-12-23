@@ -88,6 +88,7 @@ void Connection::close() {
 
 Nntp Connection::open() {
 	close();
+	names_ids_ = false;
 	error_.clear();
 	CURL* c = curl_easy_init();
 	if (!c) return fail("curl_easy_init failed");
@@ -217,6 +218,10 @@ Nntp Connection::body(const std::string& id, std::string* out) {
 	answer_ = text.substr(0, text.find('<')).substr(0, 80);
 	if (code == 430 || code == 423 || code == 420) return Nntp::NotFound;
 	if (code != 222) return fail("the server answered " + std::to_string(code));
+	// The answer to another request: everything after it on this connection would be wrong too. Some servers never name
+	// the article, or not as asked, so only one that has done so is held to it.
+	if (text.find("<" + id + ">") != std::string::npos) names_ids_ = true;
+	else if (names_ids_ && text.find('<') != std::string::npos) return fail("the server sent another article than the one asked for");
 	size_t from = 0;
 	double deadline = now_seconds() + kTimeout;
 	for (;;) {
