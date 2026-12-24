@@ -1,4 +1,16 @@
-# Unofficial Stremio PS5 Port
+# Unofficial Stremio PS5 Port, with Usenet
+
+> [!NOTE]
+> **This is a fork of [Sp9nky/unofficial-stremio-ps5-port](https://github.com/Sp9nky/unofficial-stremio-ps5-port)**,
+> based on its version 1.2. It adds Usenet streaming, a tab per addon in the list of streams, and
+> several fixes: see [What this fork adds](#what-this-fork-adds). Everything else is the original
+> author's work, and the Ko-fi, Discord and beta links below are theirs. Please don't report
+> problems with this fork to them, unless the official version has the same problem.
+
+> [!WARNING]
+> **Updating inside the app replaces this fork with the official version.** The app still looks
+> for updates in the original repository, so when a version after 1.2 comes out there, accepting
+> it removes what this fork adds. This fork shows as **1.2 + Usenet** in Settings.
 
 [![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support_this_project-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/sp9nky)
 [![Join the beta on Discord](https://img.shields.io/badge/Discord-Join_the_beta-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/fJzFmvFqVf)
@@ -40,6 +52,39 @@ watch it, all with the DualSense.
 > Interactive Entertainment Inc. No Sony code, SDK, keys or firmware files
 > are included.
 
+## What this fork adds
+
+**Usenet streaming**
+
+- **Usenet streams play on the console**, with no download program or server. The addon has to
+  send the NZB together with your provider's servers, as AIOStreams does with its NNTP service.
+  You need your own Usenet provider and indexer: set them up in the addon, not in this app.
+- **Password-protected releases** play when the NZB comes with the password (RAR 4 and RAR 5,
+  also with hidden file names).
+- **Tags** on each stream show where it is from: **NZBgeek**, **Easynews**, or **Usenet** for others.
+- **Dead releases leave the list.** The best Usenet streams are looked up at your provider, five
+  at a time, until one is found that exists; it gets a green check mark. Those that are gone are
+  removed, and the top of the list says how many. Streams below the first good one aren't tested,
+  and neither are Easynews ones. Each test downloads an NZB, which can count towards your
+  indexer's daily limit.
+- **Missing, damaged or wrong pieces don't end the video.** Each piece is checked and, if needed,
+  asked for again. One that can't be had is skipped, which shows as a short jump. After more than
+  eight in one release, the stream stops and says so.
+
+**Streams and episodes**
+
+- **A tab for each addon** in the list of streams (**L1 / R1**). Streams show as soon as an addon
+  answers, so a slow one doesn't hold up the others.
+- **Series from TMDB addons get their episodes from Cinemeta**, also when the TMDB addon doesn't
+  answer. The IMDb number is looked up at Wikidata, or by name in Cinemeta. If a show's episodes
+  can't be loaded, the app says so instead of listing streams of random episodes.
+
+**Stability**
+
+- The app keeps to fewer threads, and goes on when the console refuses it one.
+- **Logs of the last five sessions are kept** (`log.txt.1` to `log.txt.5`, beside `log.txt` in the
+  app's storage), with the time on each line and the reason for a crash where the app can catch it.
+
 ## Screenshots
 
 <table>
@@ -61,7 +106,8 @@ watch it, all with the DualSense.
   </tr>
 </table>
 
-The titles and artwork in these pictures are invented (made by `tools/preview`).
+The titles and artwork in these pictures are invented (made by `tools/preview`). They show the
+official version, without this fork's tabs and tags.
 
 ## What's new in 1.2
 
@@ -184,8 +230,8 @@ Fewer buffering stops:
   track selection, seeking, and resume (Continue Watching).
 - **Usenet streams** from addons that send an NZB with your provider's servers (AIOStreams with
   its NNTP service, for example): the app gets the articles itself, over TLS, just ahead of what
-  you're watching. Plain, split and uncompressed RAR releases play; compressed, 7z and
-  password-protected ones can't be streamed.
+  you're watching. Plain, split and uncompressed RAR releases play, also password-protected ones
+  when the NZB has the password; compressed RAR, 7z and ZIP ones can't be streamed.
 - **Torrent statistics** (peers, speed, progress) while a torrent starts.
 - **Profiles**: one Stremio account per person, chosen on a Who's watching? screen.
 - **Updates inside the app**: it finds, downloads, verifies and installs new versions.
@@ -202,14 +248,19 @@ Fewer buffering stops:
 
 ## Install
 
-1. Download `PPSA77711.ffpfsc` from the [Releases](../../releases) page.
+This fork has no ready-made download: build the image yourself (see [Building](#building)). The
+[original's Releases page](https://github.com/Sp9nky/unofficial-stremio-ps5-port/releases) has the
+official version, without this fork's additions.
+
+1. Build `dist/PPSA77711.ffpfsc`.
 2. Copy it to `/data/homebrew/` on the console (FTP, PS5 Upload, ...).
 3. ShadowMountPlus registers it: start **Stremio** from the **Games** section of
    the home screen.
 4. In **Settings**, sign in to your Stremio account.
 
-From 1.1 you can update inside the app (**Settings, Check for updates**, or the message at
-start-up). To update by hand (also from 0.x or 1.0), close Stremio first, delete the old
+This fork uses the official version's title ID, so it replaces that version and keeps its settings
+and sign-in. From 1.1 you can update inside the app (**Settings, Check for updates**, or the message at
+start-up), but that installs the official version. To update by hand (also from 0.x or 1.0), close Stremio first, delete the old
 `PPSA77711.ffpfsc`, wait a few seconds, then copy the new one. (If the image is
 replaced while the app is running, the console keeps the old icon and
 backgrounds.)
@@ -239,6 +290,7 @@ your sign-in should carry over; if it doesn't, sign in again.
 | | △ | mark the episode watched / not watched |
 | Title page, streams | ✕ | play |
 | | □ | play with the streaming server |
+| | L1 / R1 | previous / next addon |
 | Player | ✕ or touchpad | pause / play |
 | | D-pad left / right | seek 10 s |
 | | L1 / R1 | seek 1 min |
@@ -273,6 +325,10 @@ a pinned release that is checked against its SHA-256), then writes:
 Mesa's software OpenGL) as pictures, with invented sample art, for working on
 the design without a console.
 
+`tools/tests/run_usenet_test.sh` tests the Usenet engine against a made-up provider, with missing,
+damaged and mixed-up articles, dropped connections and locked archives. It needs clang, libcurl,
+FFmpeg, OpenSSL and Python 3; `SANITIZE=address,undefined` or `SANITIZE=thread` adds those checks.
+
 ### How it works
 
 Stremio is compiled with the payload SDK's compiler, linked with the full C++
@@ -305,17 +361,20 @@ ui/           the screens and their look: Board, Discover, Library, Addons, Sett
 src/          what is underneath: the Stremio API, HTTP, the FFmpeg player and hardware
               decoder, subtitles, audio output
 src/torrent/  the built-in torrent engine and the player's torrent input
+src/usenet/   the Usenet engine: NZB, NNTP, yEnc, RAR volumes, and the player's Usenet input
 native/       native PS5 build: link script, runtime fixes, stubs
 third_party/  hui (ps5-homebrew-ui, vendored), nlohmann/json, stb_image
 app/          what the console reads: icons, fonts, certificates, the home-screen
               icon and pictures (sce_sys), licenses/ (license texts shipped inside the app)
-tools/        preview/ (renders the screens on a PC), make_icons.sh (icons from
+tools/        preview/ (renders the screens on a PC), tests/ (the Usenet engine), make_icons.sh (icons from
               stremio-icons), make_boot_art.py and make_dds.ps1 (the boot screen's name and
               the console's start-up pictures)
 ```
 
 ## Status and known limitations
 
+- Usenet: compressed RAR, 7z and ZIP releases can't be streamed, and par2 repair isn't supported.
+  Password-protected releases were tested with archives made by RAR 7.00.
 - The PS5 doesn't let the app accept incoming connections, so torrents only
   use peers the app can connect to; torrents with few reachable seeders start
   slowly or stop to buffer.
