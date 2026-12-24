@@ -1,7 +1,8 @@
 Unofficial Stremio PS5 Port - license notices
 
 The app is licensed under the GNU GPL v3.0 (LICENSE, next to this folder in
-the app; source: https://github.com/Sp9nky/unofficial-stremio-ps5-port).
+the app; source: https://github.com/arvkmr/unofficial-stremio-ps5-port,
+a fork of https://github.com/Sp9nky/unofficial-stremio-ps5-port).
 It contains or links the components below; each keeps its own license, whose
 text is in this folder. THIRD_PARTY.md lists where each one is used.
 

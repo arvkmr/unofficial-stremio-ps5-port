@@ -179,6 +179,8 @@ void Session::update_check(bool manual)
             UpdateOffer o;
             const HttpResponse r = http_get(std::string("https://api.github.com/repos/") + kUpdateRepo + "/releases/latest", 20, nullptr,
                                             {"Accept: application/vnd.github+json"});
+            if (r.status == 404)
+                return o; // nothing released yet
             if (!r.ok())
             {
                 o.error = r.describe();
@@ -228,7 +230,7 @@ void Session::update_check(bool manual)
                 {
                     update_dialog = UpdateState();
                     update_dialog.phase = UpdateState::Phase::failed;
-                    update_dialog.message = o.error.empty() ? "No downloadable release was found." : "Could not check for updates (" + o.error + ").";
+                    update_dialog.message = o.error.empty() ? "No update has been released yet." : "Could not check for updates (" + o.error + ").";
                     update_open = true;
                 }
                 return;

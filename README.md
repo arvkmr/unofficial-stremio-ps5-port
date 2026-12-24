@@ -4,23 +4,10 @@
 > **This is a fork of [Sp9nky/unofficial-stremio-ps5-port](https://github.com/Sp9nky/unofficial-stremio-ps5-port)**,
 > based on its version 1.2. It adds Usenet streaming, a tab per addon in the list of streams, and
 > several fixes: see [What this fork adds](#what-this-fork-adds). Everything else is the original
-> author's work, and the Ko-fi, Discord and beta links below are theirs. Please don't report
-> problems with this fork to them, unless the official version has the same problem.
-
-> [!WARNING]
-> **Updating inside the app replaces this fork with the official version.** The app still looks
-> for updates in the original repository, so when a version after 1.2 comes out there, accepting
-> it removes what this fork adds. This fork shows as **1.2 + Usenet** in Settings.
+> author's work, and the Ko-fi link below is theirs. Please don't report problems with this fork
+> to them, unless the official version has the same problem.
 
 [![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support_this_project-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/sp9nky)
-[![Join the beta on Discord](https://img.shields.io/badge/Discord-Join_the_beta-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/fJzFmvFqVf)
-
-> [!IMPORTANT]
-> **We need beta testers!** The next version is being tested right now, and I need
-> people with a jailbroken PS5 to try the test builds on different consoles, TVs,
-> networks and streams, and tell me what works and what doesn't. Join the beta
-> Discord server to get the test builds and report what you find:
-> **https://discord.gg/fJzFmvFqVf**
 
 > [!IMPORTANT]
 > **Version 1.2 fixes a crash on HLS (`.m3u8`) streams**, such as live streams from addons.
@@ -79,8 +66,10 @@ watch it, all with the DualSense.
   answer. The IMDb number is looked up at Wikidata, or by name in Cinemeta. If a show's episodes
   can't be loaded, the app says so instead of listing streams of random episodes.
 
-**Stability**
+**Updates and stability**
 
+- **Updates inside the app come from this fork's [Releases](../../releases)**, not from the original
+  project. This fork has its own version numbers, shown as **1.2.1 + Usenet** in Settings.
 - The app keeps to fewer threads, and goes on when the console refuses it one.
 - **Logs of the last five sessions are kept** (`log.txt.1` to `log.txt.5`, beside `log.txt` in the
   app's storage), with the time on each line and the reason for a crash where the app can catch it.
@@ -248,11 +237,12 @@ Fewer buffering stops:
 
 ## Install
 
-This fork has no ready-made download: build the image yourself (see [Building](#building)). The
+If this fork's [Releases](../../releases) page has no download, build the image yourself (see
+[Building](#building)). The
 [original's Releases page](https://github.com/Sp9nky/unofficial-stremio-ps5-port/releases) has the
 official version, without this fork's additions.
 
-1. Build `dist/PPSA77711.ffpfsc`.
+1. Download or build `PPSA77711.ffpfsc`.
 2. Copy it to `/data/homebrew/` on the console (FTP, PS5 Upload, ...).
 3. ShadowMountPlus registers it: start **Stremio** from the **Games** section of
    the home screen.
@@ -260,7 +250,7 @@ official version, without this fork's additions.
 
 This fork uses the official version's title ID, so it replaces that version and keeps its settings
 and sign-in. From 1.1 you can update inside the app (**Settings, Check for updates**, or the message at
-start-up), but that installs the official version. To update by hand (also from 0.x or 1.0), close Stremio first, delete the old
+start-up), which installs this fork's newest release. To update by hand (also from 0.x or 1.0), close Stremio first, delete the old
 `PPSA77711.ffpfsc`, wait a few seconds, then copy the new one. (If the image is
 replaced while the app is running, the console keeps the old icon and
 backgrounds.)
@@ -299,6 +289,12 @@ your sign-in should carry over; if it doesn't, sign in again.
 | | L2 / R2 | subtitle delay -/+ 0.25 s |
 | | D-pad up or Options | track menu |
 | | ○ | stop |
+
+## Releasing
+
+For the app to offer an update, publish a GitHub release whose tag is a higher version than
+`kAppVersion` in `gl/version.hpp` was before (`v1.2.2`, for example; only the numbers count), with
+`PPSA77711.ffpfsc` attached. Set `kAppVersion` to the same number before building it.
 
 ## Building
 
